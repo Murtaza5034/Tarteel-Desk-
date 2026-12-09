@@ -175,7 +175,19 @@ export default function TeacherAuthPage({ onAuthenticated }: TeacherAuthPageProp
             {error && (
               <div className="mb-5 flex items-start gap-2.5 p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs leading-relaxed">
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
-                <span>{error}</span>
+                <div className="space-y-1.5">
+                  <p>{error}</p>
+                  {mode === 'login' && error.toLowerCase().includes('create account') && (
+                    <button
+                      type="button"
+                      onClick={() => switchMode('register')}
+                      className="inline-flex items-center gap-1 font-extrabold text-[#4A2E1B] underline hover:text-[#8C6422] cursor-pointer"
+                    >
+                      <span>Switch to Create Account</span>
+                      <ArrowRight className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 

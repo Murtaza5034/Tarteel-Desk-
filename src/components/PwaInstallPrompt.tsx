@@ -18,6 +18,7 @@ export default function PwaInstallPrompt() {
     if (isStandalone) return;
 
     const handleBeforeInstall = (e: Event) => {
+      if (window.matchMedia('(min-width: 1024px)').matches) return;
       e.preventDefault();
       setDeferredPrompt(e as BeforeInstallPromptEvent);
     };

@@ -107,8 +107,13 @@ app.post('/api/auth/login', (req, res) => {
     }
 
     const teacher = db.prepare('SELECT * FROM teachers WHERE email = ?').get(email);
-    if (!teacher || !verifyPassword(password, teacher.password_hash)) {
-      return res.status(401).json({ error: 'Invalid email or password.' });
+    if (!teacher) {
+      return res.status(401).json({
+        error: 'No account found for this email. Please switch to "Create Account" to register.',
+      });
+    }
+    if (!verifyPassword(password, teacher.password_hash)) {
+      return res.status(401).json({ error: 'Incorrect password. Please try again.' });
     }
 
     const now = new Date().toISOString();

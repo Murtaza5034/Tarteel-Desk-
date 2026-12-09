@@ -1,0 +1,103 @@
+const TOKEN_KEY = 'hifz_teacher_token_v1';
+
+export interface TeacherUser {
+  id: string;
+  fullName: string;
+  academyName: string;
+  email: string;
+  createdAt: string;
+  lastLoginAt: string | null;
+}
+
+export interface WorkspaceData {
+  studentList: string[];
+  draftState: Record<string, any>;
+  savedSessions: any[];
+  updatedAt: string;
+}
+
+export function getStoredToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredToken(token: string | null): void {
+  try {
+    if (token) {
+      localStorage.setItem(TOKEN_KEY, token);
+    } else {
+      localStorage.removeItem(TOKEN_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const token = getStoredToken();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(options.headers as Record<string, string> || {}),
+  };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+
+  const res = await fetch(path, { ...options, headers });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data as T;
+}
+
+export const api = {
+  health: () => apiFetch<{ ok: boolean; status: string; storage: string }>('/api/health'),
+
+  register: (payload: {
+    fullName: string;
+    academyName?: string;
+    email: string;
+    password: string;
+  }) =>
+    apiFetch<{ token: string; teacher: TeacherUser }>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  login: (payload: { email: string; password: string }) =>
+    apiFetch<{ token: string; teacher: TeacherUser }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  me: () => apiFetch<{ teacher: TeacherUser }>('/api/auth/me'),
+
+  getWorkspace: () => apiFetch<WorkspaceData>('/api/workspace'),
+
+  saveStudents: (studentList: string[]) =>
+    apiFetch<{ ok: boolean; updatedAt: string }>('/api/workspace/students', {
+      method: 'PUT',
+      body: JSON.stringify({ studentList }),
+    }),
+
+  saveDraft: (draftState: Record<string, any>) =>
+    apiFetch<{ ok: boolean; updatedAt: string }>('/api/workspace/draft', {
+      method: 'PUT',
+      body: JSON.stringify({ draftState }),
+    }),
+
+  saveSession: (session: any) =>
+    apiFetch<{ ok: boolean; updatedAt: string }>('/api/sessions', {
+      method: 'POST',
+      body: JSON.stringify({ session }),
+    }),
+
+  deleteSession: (id: string) =>
+    apiFetch<{ ok: boolean }>(`/api/sessions/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+};

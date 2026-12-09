@@ -1,0 +1,120 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: 'Al Kanz';
+  src: local('Al Kanz'), local('AlKanz'), local('Amiri');
+  font-display: swap;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  }
+}
+
+.font-al-kanz {
+  font-family: 'Al Kanz', 'Amiri', 'Scheherazade New', serif !important;
+}
+
+/* Studio Dark Mode (Preserves Gold & Emerald Accents cleanly) */
+.dark-studio {
+  filter: invert(0.92) hue-rotate(180deg);
+}
+
+.dark-studio img,
+.dark-studio canvas {
+  filter: invert(1) hue-rotate(180deg);
+}
+
+@keyframes mushafTurnNext {
+  0% {
+    opacity: 0.35;
+    transform: perspective(1400px) rotateY(-14deg) translateX(-18px) scale(0.985);
+    filter: brightness(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1400px) rotateY(0deg) translateX(0) scale(1);
+    filter: brightness(1);
+  }
+}
+
+@keyframes mushafTurnPrev {
+  0% {
+    opacity: 0.35;
+    transform: perspective(1400px) rotateY(14deg) translateX(18px) scale(0.985);
+    filter: brightness(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1400px) rotateY(0deg) translateX(0) scale(1);
+    filter: brightness(1);
+  }
+}
+
+.animate-mushaf-next {
+  transform-origin: right center;
+  animation: mushafTurnNext 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-mushaf-prev {
+  transform-origin: left center;
+  animation: mushafTurnPrev 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* Official Tajweed Misri Mushaf Color Rules */
+.tajweed-word .tj-ham_wasl,
+.tajweed-word .tj-slnt,
+.tajweed-word .tj-laam_shamsiyah,
+.tajweed-word .tj-idgham_wo_ghunnah {
+  color: #9ca3af;
+}
+
+.tajweed-word .tj-madda_normal {
+  color: #b45309;
+}
+
+.tajweed-word .tj-madda_permissible {
+  color: #ea580c;
+}
+
+.tajweed-word .tj-madda_obligatory {
+  color: #dc2626;
+}
+
+.tajweed-word .tj-madda_necessary {
+  color: #991b1b;
+}
+
+.tajweed-word .tj-qalaqah {
+  color: #0284c7;
+}
+
+.tajweed-word .tj-ikhafa,
+.tajweed-word .tj-ikhafa_shafawi,
+.tajweed-word .tj-idgham_ghunnah,
+.tajweed-word .tj-idgham_shafawi,
+.tajweed-word .tj-iqlab,
+.tajweed-word .tj-ghunnah {
+  color: #059669;
+}
+
+.tajweed-word .tj-tafkheem {
+  color: #1e40af;
+}
+
+@keyframes toastSlideIn {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-toast-in {
+  animation: toastSlideIn 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}

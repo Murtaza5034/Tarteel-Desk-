@@ -3100,8 +3100,8 @@ export default function App({
                               : 'hover:bg-[#C69C4B]/20 rounded-md px-0.5 transition-colors cursor-pointer';
                             if (mark) {
                               markStyle =
-                                countForRow > 3
-                                  ? 'bg-red-100 text-red-900 ring-1 ring-red-500 rounded-md px-0.5 lg:px-1 cursor-pointer font-bold'
+                                mark.type === 'tanbeeh'
+                                  ? 'bg-yellow-200/90 text-yellow-950 ring-1 ring-yellow-500 rounded-md px-0.5 lg:px-1 cursor-pointer font-bold'
                                   : 'bg-blue-100 text-blue-900 ring-1 ring-blue-500 rounded-md px-0.5 lg:px-1 cursor-pointer font-bold';
                             }
 
@@ -3188,13 +3188,13 @@ export default function App({
                                   const mark = markedWords[wordKey];
                                   const countForRow = mark ? currentEval[mark.type] : 0;
 
-                                  // Highlight color dynamically matches dot color rule (Blue <= 3, Red > 3)
+                                  // Highlight color by mistake type: Tanbeeh -> Yellow, Talqeen -> Blue
                                   let markStyle =
                                     'hover:bg-[#C69C4B]/20 rounded-md px-1 transition-colors cursor-pointer';
                                   if (mark) {
                                     markStyle =
-                                      countForRow > 3
-                                        ? 'bg-red-100 text-red-900 ring-1 ring-red-500 rounded-md px-1.5 cursor-pointer font-bold'
+                                      mark.type === 'tanbeeh'
+                                        ? 'bg-yellow-200/90 text-yellow-950 ring-1 ring-yellow-500 rounded-md px-1.5 cursor-pointer font-bold'
                                         : 'bg-blue-100 text-blue-900 ring-1 ring-blue-500 rounded-md px-1.5 cursor-pointer font-bold';
                                   }
 

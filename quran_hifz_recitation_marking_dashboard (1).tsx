@@ -1271,6 +1271,50 @@ export default function App({
     };
   }, [currentPage, markingMode, juzHaliStartPage, juzHaliBlockSize, juzHaliUseCustom, juzHaliEndPage]);
 
+  // Dynamic Multi-Juz Grids for Export (includes all Juz with markings or mistakes in this session + active Juz)
+  const exportJuzGrids = useMemo(() => {
+    if (markingMode === 'Juz Hali' || markingMode === 'Jadeed') {
+      return [gridPagesRange];
+    }
+
+    const juzSet = new Set<number>([gridPagesRange.juz]);
+    Object.entries(pageEvaluations || {}).forEach(([pKey, ev]: [string, any]) => {
+      if (
+        ev &&
+        (ev.tanbeeh > 0 || ev.talqeen > 0 || ev.tanbeehVerified || ev.talqeenVerified)
+      ) {
+        const pNum = Number(pKey);
+        if (pNum >= 1 && pNum <= 604) {
+          juzSet.add(getJuzForPage(pNum).juz);
+        }
+      }
+    });
+    for (const m of mistakeLogs || []) {
+      const pNum = Number(m.page);
+      if (pNum >= 1 && pNum <= 604) {
+        juzSet.add(getJuzForPage(pNum).juz);
+      }
+    }
+
+    return Array.from(juzSet)
+      .sort((a, b) => a - b)
+      .map((juzNum) => {
+        const jObj = JUZ_DATA.find((j) => j.juz === juzNum) || JUZ_DATA[0];
+        const pages: number[] = [];
+        for (let p = jObj.startPage; p <= jObj.endPage; p++) {
+          pages.push(p);
+        }
+        return {
+          isJuzHali: false,
+          blockSize: pages.length,
+          juz: jObj.juz,
+          startPage: pages[0] || jObj.startPage,
+          endPage: pages[pages.length - 1] || jObj.endPage,
+          columnsRtl: [...pages].reverse(),
+        };
+      });
+  }, [markingMode, gridPagesRange, pageEvaluations, mistakeLogs]);
+
   // Group mistakes from the same Ayat into a single row with comma-separated words/types/ahkaam for Export
   const groupedMistakeLogsForExport = useMemo(() => {
     const map = new Map<
@@ -1332,18 +1376,22 @@ export default function App({
     filename: string;
   } | null> => {
     const scale = 2; // Retina crispness
-    const cols = gridPagesRange.columnsRtl;
-    const colCount = cols.length;
+    const maxCols = Math.max(...exportJuzGrids.map((g) => g.columnsRtl.length), 1);
     const labelColWidth = 115;
     const cellWidth = 48;
-    const gridTotalWidth = colCount * cellWidth + labelColWidth;
+    const gridTotalWidth = maxCols * cellWidth + labelColWidth;
     const padding = 44;
     const canvasWidth = Math.max(1160, gridTotalWidth + padding * 2);
 
+    const isJadeedExport = markingMode === 'Jadeed';
     const mistakesCount = groupedMistakeLogsForExport.length;
     const rowHeight = 46;
     const tableHeaderHeight = 42;
-    const canvasHeight = 460 + Math.max(1, mistakesCount) * rowHeight + tableHeaderHeight;
+    const headerH = 34;
+    const dataRowH = 36;
+    const gridBlockH = headerH + dataRowH * 2 + 14;
+    const totalGridsHeight = isJadeedExport ? 140 : exportJuzGrids.length * gridBlockH;
+    const canvasHeight = 290 + totalGridsHeight + Math.max(1, mistakesCount) * rowHeight + tableHeaderHeight;
 
     const canvas = document.createElement('canvas');
     canvas.width = canvasWidth * scale;
@@ -1375,7 +1423,6 @@ export default function App({
       ctx.lineTo(canvasWidth - padding, 78);
       ctx.stroke();
 
-      const isJadeedExport = markingMode === 'Jadeed';
       const jadeedSurah = SURAH_LIST.find((s) => s.number === Number(selectedSurah)) || SURAH_LIST[0];
       const jadeedAyatText =
         jadeedFromAyat === jadeedToAyat
@@ -1383,6 +1430,7 @@ export default function App({
           : `Ayat ${jadeedFromAyat} – ${jadeedToAyat}`;
 
       // Metadata Row above Grid / Jadeed Card
+      const multiJuzLabels = exportJuzGrids.map((g) => g.juz);
       ctx.fillStyle = '#4B647D';
       ctx.font = '700 13px "Plus Jakarta Sans", Arial, sans-serif';
       ctx.textAlign = 'left';
@@ -1391,6 +1439,8 @@ export default function App({
           ? `S.${String(jadeedSurah.number).padStart(2, '0')}`
           : gridPagesRange.isJuzHali
           ? `${gridPagesRange.blockSize}P`
+          : multiJuzLabels.length > 1
+          ? `Juz ${multiJuzLabels.join(', ')}`
           : String(gridPagesRange.juz).padStart(2, '0'),
         padding,
         108
@@ -1405,6 +1455,8 @@ export default function App({
         ? `(P${toArabicDigits(gridPagesRange.endPage)} - P${toArabicDigits(
             gridPagesRange.startPage
           )}) ${gridPagesRange.blockSize} PAGES  -  JUZ HALI`
+        : multiJuzLabels.length > 1
+        ? `الجزء ${multiJuzLabels.map((j) => toArabicDigits(j)).join('، ')}  -  ${markingMode.toUpperCase()}`
         : `(P${toArabicDigits(gridPagesRange.endPage)} - P${toArabicDigits(
             gridPagesRange.startPage
           )}) الجزء ${toArabicDigits(gridPagesRange.juz)}  -  ${markingMode.toUpperCase()}`;
@@ -1473,100 +1525,110 @@ export default function App({
 
         legendY = boxY + hdrH + valH + 14;
       } else {
-        // Draw 20-Column Grid (Header + TANBIH row + TALQEEN row)
-        const gridStartX = (canvasWidth - gridTotalWidth) / 2;
-        const gridStartY = 122;
-        const headerH = 34;
-        const dataRowH = 36;
+        // Draw 1 or more Juz Grids (Header + TANBIH row + TALQEEN row per Juz)
+        let currentGridY = 122;
 
-        // Page Number Header Cells
-        cols.forEach((pNum, idx) => {
-          const x = gridStartX + idx * cellWidth;
-          ctx.fillStyle = '#FBF6EA';
-          ctx.fillRect(x, gridStartY, cellWidth, headerH);
-          ctx.strokeStyle = '#DFC79A';
-          ctx.lineWidth = 1;
-          ctx.strokeRect(x, gridStartY, cellWidth, headerH);
+        exportJuzGrids.forEach((grid) => {
+          const gCols = grid.columnsRtl;
+          const gColCount = gCols.length;
+          const gTotalWidth = gColCount * cellWidth + labelColWidth;
+          const gridStartX = (canvasWidth - gTotalWidth) / 2;
 
-          ctx.fillStyle = '#3D2716';
-          ctx.font = '700 13px "Plus Jakarta Sans", Arial, sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillText(String(pNum), x + cellWidth / 2, gridStartY + 22);
-        });
-
-        // Top-Right Dark Brown Corner Cell
-        const labelX = gridStartX + colCount * cellWidth;
-        ctx.fillStyle = '#4A2E1B';
-        ctx.fillRect(labelX, gridStartY, labelColWidth, headerH);
-        ctx.strokeStyle = '#4A2E1B';
-        ctx.strokeRect(labelX, gridStartY, labelColWidth, headerH);
-
-        // Helper to draw TANBIH & TALQEEN rows
-        const drawEvalRow = (rowIndex, labelText, countKey, verifyKey) => {
-          const y = gridStartY + headerH + rowIndex * dataRowH;
-
-          cols.forEach((pNum, idx) => {
+          // Page Number Header Cells
+          gCols.forEach((pNum, idx) => {
             const x = gridStartX + idx * cellWidth;
-            const ev = pageEvaluations[pNum] || {
-              tanbeeh: 0,
-              tanbeehVerified: false,
-              talqeen: 0,
-              talqeenVerified: false
-            };
-            const count = ev[countKey] || 0;
-            const verified = ev[verifyKey] || false;
-
-            ctx.fillStyle = count > 0 ? '#F4F7FC' : '#FFFFFF';
-            ctx.fillRect(x, y, cellWidth, dataRowH);
+            ctx.fillStyle = '#FBF6EA';
+            ctx.fillRect(x, currentGridY, cellWidth, headerH);
             ctx.strokeStyle = '#DFC79A';
             ctx.lineWidth = 1;
-            ctx.strokeRect(x, y, cellWidth, dataRowH);
+            ctx.strokeRect(x, currentGridY, cellWidth, headerH);
 
-            if (verified) {
-              // Green Checkmark ✓
-              ctx.strokeStyle = '#16A34A';
-              ctx.lineWidth = 2.6;
-              ctx.lineCap = 'round';
-              ctx.lineJoin = 'round';
-              ctx.beginPath();
-              ctx.moveTo(x + cellWidth / 2 - 7, y + dataRowH / 2 + 1);
-              ctx.lineTo(x + cellWidth / 2 - 2, y + dataRowH / 2 + 6);
-              ctx.lineTo(x + cellWidth / 2 + 8, y + dataRowH / 2 - 6);
-              ctx.stroke();
-            } else if (count > 0) {
-              // Dots: Blue if <= 3, Red if > 3
-              const dotColor = getDotColorHex(count);
-              ctx.fillStyle = dotColor;
-              const visibleDots = Math.min(count, 6);
-              const spacing = visibleDots > 4 ? 6.5 : 8;
-              const totalDotsWidth = (visibleDots - 1) * spacing;
-              const startDotX = x + cellWidth / 2 - totalDotsWidth / 2;
-
-              for (let d = 0; d < visibleDots; d++) {
-                ctx.beginPath();
-                ctx.arc(startDotX + d * spacing, y + dataRowH / 2, 3, 0, Math.PI * 2);
-                ctx.fill();
-              }
-            }
+            ctx.fillStyle = '#3D2716';
+            ctx.font = '700 13px "Plus Jakarta Sans", Arial, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(String(pNum), x + cellWidth / 2, currentGridY + 22);
           });
 
-          // Right Row Label Cell (TANBIH / TALQEEN)
+          // Top-Right Dark Brown Corner Cell (shows JUZ number when multiple Juz are exported)
+          const labelX = gridStartX + gColCount * cellWidth;
           ctx.fillStyle = '#4A2E1B';
-          ctx.fillRect(labelX, y, labelColWidth, dataRowH);
-          ctx.strokeStyle = '#6B462C';
-          ctx.strokeRect(labelX, y, labelColWidth, dataRowH);
+          ctx.fillRect(labelX, currentGridY, labelColWidth, headerH);
+          ctx.strokeStyle = '#4A2E1B';
+          ctx.strokeRect(labelX, currentGridY, labelColWidth, headerH);
+          if (exportJuzGrids.length > 1) {
+            ctx.fillStyle = '#E5C271';
+            ctx.font = '800 11px "Plus Jakarta Sans", Arial, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(`JUZ ${grid.juz}`, labelX + labelColWidth / 2, currentGridY + 21);
+          }
 
-          ctx.fillStyle = '#FFFFFF';
-          ctx.font = '700 12px "Plus Jakarta Sans", Arial, sans-serif';
-          ctx.textAlign = 'center';
-          ctx.fillText(labelText, labelX + labelColWidth / 2, y + 22);
-        };
+          // Helper to draw TANBIH & TALQEEN rows
+          const drawEvalRow = (rowIndex, labelText, countKey, verifyKey) => {
+            const y = currentGridY + headerH + rowIndex * dataRowH;
 
-        drawEvalRow(0, 'TANBIH', 'tanbeeh', 'tanbeehVerified');
-        drawEvalRow(1, 'TALQEEN', 'talqeen', 'talqeenVerified');
+            gCols.forEach((pNum, idx) => {
+              const x = gridStartX + idx * cellWidth;
+              const ev = pageEvaluations[pNum] || {
+                tanbeeh: 0,
+                tanbeehVerified: false,
+                talqeen: 0,
+                talqeenVerified: false
+              };
+              const count = ev[countKey] || 0;
+              const verified = ev[verifyKey] || false;
 
-        // Legend Row below Grid
-        legendY = gridStartY + headerH + dataRowH * 2 + 24;
+              ctx.fillStyle = count > 0 ? '#F4F7FC' : '#FFFFFF';
+              ctx.fillRect(x, y, cellWidth, dataRowH);
+              ctx.strokeStyle = '#DFC79A';
+              ctx.lineWidth = 1;
+              ctx.strokeRect(x, y, cellWidth, dataRowH);
+
+              if (verified) {
+                ctx.strokeStyle = '#16A34A';
+                ctx.lineWidth = 2.6;
+                ctx.lineCap = 'round';
+                ctx.lineJoin = 'round';
+                ctx.beginPath();
+                ctx.moveTo(x + cellWidth / 2 - 7, y + dataRowH / 2 + 1);
+                ctx.lineTo(x + cellWidth / 2 - 2, y + dataRowH / 2 + 6);
+                ctx.lineTo(x + cellWidth / 2 + 8, y + dataRowH / 2 - 6);
+                ctx.stroke();
+              } else if (count > 0) {
+                const dotColor = getDotColorHex(count);
+                ctx.fillStyle = dotColor;
+                const visibleDots = Math.min(count, 6);
+                const spacing = visibleDots > 4 ? 6.5 : 8;
+                const totalDotsWidth = (visibleDots - 1) * spacing;
+                const startDotX = x + cellWidth / 2 - totalDotsWidth / 2;
+
+                for (let d = 0; d < visibleDots; d++) {
+                  ctx.beginPath();
+                  ctx.arc(startDotX + d * spacing, y + dataRowH / 2, 3, 0, Math.PI * 2);
+                  ctx.fill();
+                }
+              }
+            });
+
+            // Right Row Label Cell (TANBIH / TALQEEN)
+            ctx.fillStyle = '#4A2E1B';
+            ctx.fillRect(labelX, y, labelColWidth, dataRowH);
+            ctx.strokeStyle = '#6B462C';
+            ctx.strokeRect(labelX, y, labelColWidth, dataRowH);
+
+            ctx.fillStyle = '#FFFFFF';
+            ctx.font = '700 12px "Plus Jakarta Sans", Arial, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(labelText, labelX + labelColWidth / 2, y + 22);
+          };
+
+          drawEvalRow(0, 'TANBIH', 'tanbeeh', 'tanbeehVerified');
+          drawEvalRow(1, 'TALQEEN', 'talqeen', 'talqeenVerified');
+
+          currentGridY += gridBlockH;
+        });
+
+        // Legend Row below Grid(s)
+        legendY = currentGridY + 10;
         ctx.font = '600 12px "Plus Jakarta Sans", Arial, sans-serif';
         ctx.textAlign = 'center';
         ctx.fillStyle = '#5A3A22';
@@ -1709,8 +1771,13 @@ export default function App({
     }
   };
 
-  // Trigger Clean PDF / Print Export
+  // Trigger Clean 1-Page Landscape A4 PDF / Print Export
   const handleExportPdfPrint = () => {
+    if (!exportModalOpen) {
+      setExportModalOpen(true);
+      setTimeout(() => window.print(), 180);
+      return;
+    }
     window.print();
   };
 
@@ -1801,8 +1868,8 @@ export default function App({
           setWhatsappPngReady(true);
         }
       } else {
-        // PDF format: open Print / Save as PDF dialog
-        window.print();
+        // PDF format: open Print / Save as PDF dialog (ensures report modal is mounted)
+        handleExportPdfPrint();
       }
 
       const isAndroid = /Android/i.test(navigator.userAgent || '');
@@ -1956,23 +2023,59 @@ export default function App({
       className="min-h-screen bg-[#FAF6EE] text-[#3D2716] selection:bg-[#C69C4B]/30"
       style={{ fontFamily: "'Plus Jakarta Sans', sans-serif" }}
     >
-      {/* Dedicated Print CSS so Export PDF prints ONLY the exact report card cleanly */}
+      {/* Dedicated A4 Landscape 1-Page Print CSS (Zero duplicate pages) */}
       <style>{`
+        @page {
+          size: A4 landscape;
+          margin: 6mm;
+        }
         @media print {
-          body * {
-            visibility: hidden !important;
+          html, body {
+            background: #FFFFFF !important;
+            margin: 0 !important;
+            padding: 0 !important;
+            width: 100% !important;
+            height: auto !important;
+            overflow: visible !important;
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
           }
-          #printable-report-area, #printable-report-area * {
-            visibility: visible !important;
+          .no-print {
+            display: none !important;
+          }
+          #export-modal-backdrop {
+            position: static !important;
+            inset: auto !important;
+            display: block !important;
+            background: transparent !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            overflow: visible !important;
+          }
+          #export-modal-card,
+          #export-scroll-wrap {
+            position: static !important;
+            max-width: none !important;
+            max-height: none !important;
+            width: 100% !important;
+            overflow: visible !important;
+            border: none !important;
+            background: transparent !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            box-shadow: none !important;
           }
           #printable-report-area {
-            position: fixed !important;
-            left: 0 !important;
-            top: 0 !important;
+            position: static !important;
             width: 100% !important;
+            min-width: 0 !important;
+            max-width: 100% !important;
             background: #FFFFFF !important;
-            padding: 16px !important;
+            padding: 10px 14px !important;
+            margin: 0 !important;
             box-shadow: none !important;
+            page-break-inside: avoid !important;
+            break-inside: avoid !important;
           }
         }
       `}</style>
@@ -1981,7 +2084,7 @@ export default function App({
       {toastMessage && (
         <div
           key={toastMessage}
-          className="animate-toast-in fixed bottom-32 right-4 lg:bottom-5 lg:right-5 z-50 flex items-center gap-3 rounded-2xl border border-[#C69C4B]/60 bg-[#3D2716] px-4 py-3 text-sm font-medium text-[#FAF6EE] shadow-2xl"
+          className="no-print animate-toast-in fixed bottom-32 right-4 lg:bottom-5 lg:right-5 z-50 flex items-center gap-3 rounded-2xl border border-[#C69C4B]/60 bg-[#3D2716] px-4 py-3 text-sm font-medium text-[#FAF6EE] shadow-2xl"
         >
           <span className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#C69C4B]/20 text-[#E5C271]">
             <span className="absolute inset-0 animate-ping rounded-full bg-[#C69C4B]/35" />
@@ -1994,7 +2097,7 @@ export default function App({
       {/* ===================================================================== */}
       {/* TOP DYNAMIC CURVED CONTAINER RECTANGLE (STUDENT, MODE, SAVE & EXPORT) */}
       {/* ===================================================================== */}
-      <header className="mx-auto max-w-[1600px] px-3 pt-3 sm:px-6 sm:pt-5">
+      <header className="no-print mx-auto max-w-[1600px] px-3 pt-3 sm:px-6 sm:pt-5">
         <div className="relative overflow-hidden rounded-[28px] sm:rounded-[36px] border-2 border-[#C69C4B]/45 bg-gradient-to-br from-[#FFFFFF] via-[#FDF9F0] to-[#F5ECDC] p-4 sm:p-6 shadow-[0_14px_40px_-14px_rgba(61,39,22,0.14)]">
           {/* Top Bar: Institutional Brand + Save / History / Export Actions */}
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-[#C69C4B]/25 pb-4">
@@ -2401,7 +2504,7 @@ export default function App({
       {/* ===================================================================== */}
       {/* MAIN SPLIT WORKSPACE: LEFT MISRI MUSHAF | RIGHT MARKING & AHKAAM      */}
       {/* ===================================================================== */}
-      <main className="mx-auto max-w-[1600px] px-2.5 pt-3 pb-44 sm:px-6 lg:py-5">
+      <main className="no-print mx-auto max-w-[1600px] px-2.5 pt-3 pb-44 sm:px-6 lg:py-5">
         <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
           {/* ================================================================= */}
           {/* LEFT COLUMN (7 COLS) OR CENTERED FULL-SCREEN QURAN ONLY MODE      */}
@@ -4184,10 +4287,10 @@ export default function App({
       {/* EXACT REFERENCE SHEET PREVIEW & EXPORT MODAL (PNG + PRINT / PDF)      */}
       {/* ===================================================================== */}
       {exportModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[#3D2716]/60 p-3 sm:p-6 backdrop-blur-xs">
-          <div className="w-full max-w-[1220px] rounded-[28px] border-2 border-[#C69C4B] bg-[#FAF6EE] p-4 sm:p-6 shadow-2xl">
+        <div id="export-modal-backdrop" className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-[#3D2716]/60 p-3 sm:p-6 backdrop-blur-xs">
+          <div id="export-modal-card" className="w-full max-w-[1220px] rounded-[28px] border-2 border-[#C69C4B] bg-[#FAF6EE] p-4 sm:p-6 shadow-2xl">
             {/* Modal Controls */}
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-[#C69C4B]/30 pb-3">
+            <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-3 border-b border-[#C69C4B]/30 pb-3">
               <div>
                 <h3 className="text-base sm:text-lg font-extrabold text-[#3D2716]">
                   Official Hifz Marking Sheet Preview
@@ -4240,7 +4343,7 @@ export default function App({
 
             {/* Juz Hali Export Range Controls (Only in Juz Hali Mode) */}
             {markingMode === 'Juz Hali' && (
-              <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#C69C4B]/40 bg-white px-4 py-3">
+              <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#C69C4B]/40 bg-white px-4 py-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-xs font-extrabold uppercase tracking-wide text-[#5A3A22]">
                     Juz Hali Export Block:
@@ -4318,17 +4421,17 @@ export default function App({
             )}
 
             {/* EXACT REFERENCE REPORT SHEET */}
-            <div className="max-h-[75vh] overflow-auto rounded-2xl border border-[#DFC79A] bg-white p-3 sm:p-6">
+            <div id="export-scroll-wrap" className="max-h-[75vh] overflow-auto rounded-2xl border border-[#DFC79A] bg-white p-3 sm:p-6">
               <div
                 id="printable-report-area"
                 ref={reportSheetRef}
-                className="min-w-[960px] rounded-xl border-2 border-[#D4B475] bg-white p-6 text-[#3D2716]"
+                className="min-w-[960px] rounded-xl border-2 border-[#D4B475] bg-white p-6 print:p-3 text-[#3D2716]"
               >
                 {/* Sheet Top Title: 07/12/2026 | STUDENT NAME */}
-                <h2 className="text-center text-xl font-extrabold tracking-wide text-[#3D2716]">
+                <h2 className="text-center text-xl print:text-base font-extrabold tracking-wide text-[#3D2716]">
                   {formatDisplayDate(sessionDate)} &nbsp;|&nbsp; {studentName.toUpperCase()}
                 </h2>
-                <div className="my-3 h-[1.5px] w-full bg-[#D4AF37]" />
+                <div className="my-3 print:my-1.5 h-[1.5px] w-full bg-[#D4AF37]" />
 
                 {/* Sub-header row */}
                 <div className="mb-2 flex items-center justify-between text-xs font-bold">
@@ -4337,6 +4440,8 @@ export default function App({
                       ? `S.${String(selectedSurah).padStart(2, '0')}`
                       : gridPagesRange.isJuzHali
                       ? `${gridPagesRange.blockSize}P`
+                      : exportJuzGrids.length > 1
+                      ? `Juz ${exportJuzGrids.map((g) => g.juz).join(', ')}`
                       : String(gridPagesRange.juz).padStart(2, '0')}
                   </span>
                   <span className="text-[#5A3A22]">
@@ -4347,6 +4452,11 @@ export default function App({
                         (P{toArabicDigits(gridPagesRange.endPage)} - P
                         {toArabicDigits(gridPagesRange.startPage)}) {gridPagesRange.blockSize} PAGES
                         &nbsp;-&nbsp; JUZ HALI
+                      </>
+                    ) : exportJuzGrids.length > 1 ? (
+                      <>
+                        الجزء {exportJuzGrids.map((g) => toArabicDigits(g.juz)).join('، ')} &nbsp;-&nbsp;{' '}
+                        {markingMode.toUpperCase()}
                       </>
                     ) : (
                       <>
@@ -4410,106 +4520,136 @@ export default function App({
                   </div>
                 ) : (
                   <>
-                    {/* 20-COLUMN RTL EVALUATION GRID TABLE */}
-                <table className="w-full border-collapse text-center text-xs">
-                  <thead>
-                    <tr>
-                      {gridPagesRange.columnsRtl.map((pNum) => (
-                        <th
-                          key={pNum}
-                          className="border border-[#DFC79A] bg-[#FBF6EA] py-2 font-extrabold text-[#3D2716]"
-                        >
-                          {pNum}
-                        </th>
-                      ))}
-                      <th className="w-24 border border-[#4A2E1B] bg-[#4A2E1B] py-2 text-white" />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {/* TANBIH ROW */}
-                    <tr>
-                      {gridPagesRange.columnsRtl.map((pNum) => {
-                        const ev = pageEvaluations[pNum] || {
-                          tanbeeh: 0,
-                          tanbeehVerified: false
-                        };
+                    {/* DYNAMIC 1 OR MULTI-JUZ 20-COLUMN RTL EVALUATION GRIDS */}
+                    <div className="space-y-2.5 print:space-y-1.5">
+                      {exportJuzGrids.map((grid) => {
+                        const isMultiJuz = exportJuzGrids.length > 1;
                         return (
-                          <td
-                            key={pNum}
-                            className={`h-9 border border-[#DFC79A] px-1 ${
-                              ev.tanbeeh > 0 ? 'bg-[#F4F7FC]' : 'bg-white'
-                            }`}
+                          <table
+                            key={grid.juz}
+                            className="w-full border-collapse text-center text-xs print:text-[10px]"
                           >
-                            {ev.tanbeehVerified ? (
-                              <span className="inline-flex items-center justify-center font-extrabold text-emerald-600">
-                                <Check className="h-4 w-4 stroke-[3]" />
-                              </span>
-                            ) : ev.tanbeeh > 0 ? (
-                              <div className="flex flex-wrap items-center justify-center gap-0.5">
-                                {Array.from({ length: Math.min(ev.tanbeeh, 8) }).map((_, i) => (
-                                  <span
-                                    key={i}
-                                    className={`inline-block h-1.5 w-1.5 rounded-full ${
-                                      ev.tanbeeh > 3 ? 'bg-red-600' : 'bg-blue-600'
-                                    }`}
-                                  />
+                            <thead>
+                              <tr>
+                                {grid.columnsRtl.map((pNum) => (
+                                  <th
+                                    key={pNum}
+                                    className={`border border-[#DFC79A] bg-[#FBF6EA] ${
+                                      isMultiJuz ? 'py-1' : 'py-2 print:py-1'
+                                    } font-extrabold text-[#3D2716]`}
+                                  >
+                                    {pNum}
+                                  </th>
                                 ))}
-                              </div>
-                            ) : null}
-                          </td>
+                                <th
+                                  className={`w-24 border border-[#4A2E1B] bg-[#4A2E1B] ${
+                                    isMultiJuz ? 'py-1' : 'py-2 print:py-1'
+                                  } text-[10px] font-extrabold tracking-wider text-[#E5C271]`}
+                                >
+                                  {isMultiJuz ? `JUZ ${grid.juz}` : ''}
+                                </th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {/* TANBIH ROW */}
+                              <tr>
+                                {grid.columnsRtl.map((pNum) => {
+                                  const ev = pageEvaluations[pNum] || {
+                                    tanbeeh: 0,
+                                    tanbeehVerified: false
+                                  };
+                                  return (
+                                    <td
+                                      key={pNum}
+                                      className={`${
+                                        isMultiJuz ? 'h-7' : 'h-9 print:h-7'
+                                      } border border-[#DFC79A] px-1 ${
+                                        ev.tanbeeh > 0 ? 'bg-[#F4F7FC]' : 'bg-white'
+                                      }`}
+                                    >
+                                      {ev.tanbeehVerified ? (
+                                        <span className="inline-flex items-center justify-center font-extrabold text-emerald-600">
+                                          <Check className="h-3.5 w-3.5 stroke-[3]" />
+                                        </span>
+                                      ) : ev.tanbeeh > 0 ? (
+                                        <div className="flex flex-wrap items-center justify-center gap-0.5">
+                                          {Array.from({ length: Math.min(ev.tanbeeh, 8) }).map((_, i) => (
+                                            <span
+                                              key={i}
+                                              className={`inline-block h-1.5 w-1.5 rounded-full ${
+                                                ev.tanbeeh > 3 ? 'bg-red-600' : 'bg-blue-600'
+                                              }`}
+                                            />
+                                          ))}
+                                        </div>
+                                      ) : null}
+                                    </td>
+                                  );
+                                })}
+                                <td
+                                  className={`border border-[#6B462C] bg-[#4A2E1B] ${
+                                    isMultiJuz ? 'py-1' : 'py-2 print:py-1'
+                                  } text-[11px] font-extrabold tracking-wider text-white`}
+                                >
+                                  TANBIH
+                                </td>
+                              </tr>
+
+                              {/* TALQEEN ROW */}
+                              <tr>
+                                {grid.columnsRtl.map((pNum) => {
+                                  const ev = pageEvaluations[pNum] || {
+                                    talqeen: 0,
+                                    talqeenVerified: false
+                                  };
+                                  return (
+                                    <td
+                                      key={pNum}
+                                      className={`${
+                                        isMultiJuz ? 'h-7' : 'h-9 print:h-7'
+                                      } border border-[#DFC79A] px-1 ${
+                                        ev.talqeen > 0 ? 'bg-[#F4F7FC]' : 'bg-white'
+                                      }`}
+                                    >
+                                      {ev.talqeenVerified ? (
+                                        <span className="inline-flex items-center justify-center font-extrabold text-emerald-600">
+                                          <Check className="h-3.5 w-3.5 stroke-[3]" />
+                                        </span>
+                                      ) : ev.talqeen > 0 ? (
+                                        <div className="flex flex-wrap items-center justify-center gap-0.5">
+                                          {Array.from({ length: Math.min(ev.talqeen, 8) }).map((_, i) => (
+                                            <span
+                                              key={i}
+                                              className={`inline-block h-1.5 w-1.5 rounded-full ${
+                                                ev.talqeen > 3 ? 'bg-red-600' : 'bg-blue-600'
+                                              }`}
+                                            />
+                                          ))}
+                                        </div>
+                                      ) : null}
+                                    </td>
+                                  );
+                                })}
+                                <td
+                                  className={`border border-[#6B462C] bg-[#4A2E1B] ${
+                                    isMultiJuz ? 'py-1' : 'py-2 print:py-1'
+                                  } text-[11px] font-extrabold tracking-wider text-white`}
+                                >
+                                  TALQEEN
+                                </td>
+                              </tr>
+                            </tbody>
+                          </table>
                         );
                       })}
-                      <td className="border border-[#6B462C] bg-[#4A2E1B] py-2 text-[11px] font-extrabold tracking-wider text-white">
-                        TANBIH
-                      </td>
-                    </tr>
+                    </div>
 
-                    {/* TALQEEN ROW */}
-                    <tr>
-                      {gridPagesRange.columnsRtl.map((pNum) => {
-                        const ev = pageEvaluations[pNum] || {
-                          talqeen: 0,
-                          talqeenVerified: false
-                        };
-                        return (
-                          <td
-                            key={pNum}
-                            className={`h-9 border border-[#DFC79A] px-1 ${
-                              ev.talqeen > 0 ? 'bg-[#F4F7FC]' : 'bg-white'
-                            }`}
-                          >
-                            {ev.talqeenVerified ? (
-                              <span className="inline-flex items-center justify-center font-extrabold text-emerald-600">
-                                <Check className="h-4 w-4 stroke-[3]" />
-                              </span>
-                            ) : ev.talqeen > 0 ? (
-                              <div className="flex flex-wrap items-center justify-center gap-0.5">
-                                {Array.from({ length: Math.min(ev.talqeen, 8) }).map((_, i) => (
-                                  <span
-                                    key={i}
-                                    className={`inline-block h-1.5 w-1.5 rounded-full ${
-                                      ev.talqeen > 3 ? 'bg-red-600' : 'bg-blue-600'
-                                    }`}
-                                  />
-                                ))}
-                              </div>
-                            ) : null}
-                          </td>
-                        );
-                      })}
-                      <td className="border border-[#6B462C] bg-[#4A2E1B] py-2 text-[11px] font-extrabold tracking-wider text-white">
-                        TALQEEN
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-
-                {/* Color Rule Legend */}
-                <p className="mt-3 text-center text-[11px] font-semibold text-[#5A3A22]">
-                  <span className="text-blue-600">● 1–3 Blue</span> &nbsp;
-                  <span className="text-red-600">● 4+ Red</span> &nbsp;|&nbsp;{' '}
-                  <span className="text-emerald-600 font-bold">✓ = Verified / Full Page Passed</span>
-                </p>
+                    {/* Color Rule Legend */}
+                    <p className="mt-2.5 print:mt-1.5 text-center text-[11px] font-semibold text-[#5A3A22]">
+                      <span className="text-blue-600">● 1–3 Blue</span> &nbsp;
+                      <span className="text-red-600">● 4+ Red</span> &nbsp;|&nbsp;{' '}
+                      <span className="text-emerald-600 font-bold">✓ = Verified / Full Page Passed</span>
+                    </p>
                   </>
                 )}
 
@@ -4592,7 +4732,7 @@ export default function App({
       {/* SAVED SESSIONS HISTORY DRAWER / MODAL                                 */}
       {/* ===================================================================== */}
       {historyDrawerOpen && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-[#3D2716]/50 backdrop-blur-xs">
+        <div className="no-print fixed inset-0 z-50 flex justify-end bg-[#3D2716]/50 backdrop-blur-xs">
           <div className="flex h-full w-full max-w-md flex-col border-l-2 border-[#C69C4B] bg-[#FAF6EE] p-5 shadow-2xl">
             <div className="mb-4 flex items-center justify-between border-b border-[#C69C4B]/30 pb-3">
               <div className="flex items-center gap-2">
@@ -4670,7 +4810,7 @@ export default function App({
       {/* WHATSAPP SHARE MODAL (WHATSAPP / WHATSAPP BUSINESS + PNG / PDF)       */}
       {/* ===================================================================== */}
       {whatsappModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#3D2716]/60 p-4 backdrop-blur-xs">
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-[#3D2716]/60 p-4 backdrop-blur-xs">
           <div className="w-full max-w-md rounded-[28px] border-2 border-[#C69C4B] bg-[#FAF6EE] p-6 text-[#3D2716] shadow-2xl">
             <div className="mb-4 flex items-center justify-between border-b border-[#C69C4B]/30 pb-3">
               <div className="flex items-center gap-2.5">

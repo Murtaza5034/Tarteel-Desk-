@@ -116,6 +116,8 @@ export default function App() {
         <SettingsModal
           open={settingsOpen}
           settings={settings}
+          teacher={teacher}
+          onTeacherUpdated={(updated) => setTeacher(updated)}
           onUpdate={setSettings}
           onClose={() => setSettingsOpen(false)}
         />

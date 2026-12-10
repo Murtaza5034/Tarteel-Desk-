@@ -845,14 +845,14 @@ export default function App({
     }
   }, [markingMode, selectedJuz, generateMurajahQuestion]);
 
-  // Current Page Evaluation Getter & Updater
+  // Current Page Evaluation Getter & Updater (Default green tick ON when 0 mistakes)
   const currentEval = useMemo(() => {
     return (
       pageEvaluations[currentPage] || {
         tanbeeh: 0,
-        tanbeehVerified: false,
+        tanbeehVerified: true,
         talqeen: 0,
-        talqeenVerified: false
+        talqeenVerified: true
       }
     );
   }, [pageEvaluations, currentPage]);
@@ -862,14 +862,22 @@ export default function App({
       setPageEvaluations((prev) => {
         const existing = prev[pageNum] || {
           tanbeeh: 0,
-          tanbeehVerified: false,
+          tanbeehVerified: true,
           talqeen: 0,
-          talqeenVerified: false
+          talqeenVerified: true
         };
         const updated = typeof updater === 'function' ? updater(existing) : { ...existing, ...updater };
-        // Disable verified tick whenever Tanbeeh or Talqeen has 1 or more dots
-        if (updated.tanbeeh > 0) updated.tanbeehVerified = false;
-        if (updated.talqeen > 0) updated.talqeenVerified = false;
+        // Disable verified tick whenever Tanbeeh or Talqeen has 1+ dots; auto-restore when reduced back to 0
+        if (updated.tanbeeh > 0) {
+          updated.tanbeehVerified = false;
+        } else if (existing.tanbeeh > 0 && updated.tanbeeh === 0) {
+          updated.tanbeehVerified = true;
+        }
+        if (updated.talqeen > 0) {
+          updated.talqeenVerified = false;
+        } else if (existing.talqeen > 0 && updated.talqeen === 0) {
+          updated.talqeenVerified = true;
+        }
         return { ...prev, [pageNum]: updated };
       });
     },
@@ -1570,9 +1578,9 @@ export default function App({
               const x = gridStartX + idx * cellWidth;
               const ev = pageEvaluations[pNum] || {
                 tanbeeh: 0,
-                tanbeehVerified: false,
+                tanbeehVerified: true,
                 talqeen: 0,
-                talqeenVerified: false
+                talqeenVerified: true
               };
               const count = ev[countKey] || 0;
               const verified = ev[verifyKey] || false;
@@ -4556,7 +4564,7 @@ export default function App({
                                 {grid.columnsRtl.map((pNum) => {
                                   const ev = pageEvaluations[pNum] || {
                                     tanbeeh: 0,
-                                    tanbeehVerified: false
+                                    tanbeehVerified: true
                                   };
                                   return (
                                     <td
@@ -4600,7 +4608,7 @@ export default function App({
                                 {grid.columnsRtl.map((pNum) => {
                                   const ev = pageEvaluations[pNum] || {
                                     talqeen: 0,
-                                    talqeenVerified: false
+                                    talqeenVerified: true
                                   };
                                   return (
                                     <td

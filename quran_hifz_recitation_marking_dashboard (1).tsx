@@ -845,14 +845,14 @@ export default function App({
     }
   }, [markingMode, selectedJuz, generateMurajahQuestion]);
 
-  // Current Page Evaluation Getter & Updater (Default green tick ON when 0 mistakes)
+  // Current Page Evaluation Getter & Updater (Untouched pages stay blank; marking one row auto-ticks the other 0-mistake row)
   const currentEval = useMemo(() => {
     return (
       pageEvaluations[currentPage] || {
         tanbeeh: 0,
-        tanbeehVerified: true,
+        tanbeehVerified: false,
         talqeen: 0,
-        talqeenVerified: true
+        talqeenVerified: false
       }
     );
   }, [pageEvaluations, currentPage]);
@@ -862,21 +862,26 @@ export default function App({
       setPageEvaluations((prev) => {
         const existing = prev[pageNum] || {
           tanbeeh: 0,
-          tanbeehVerified: true,
+          tanbeehVerified: false,
           talqeen: 0,
-          talqeenVerified: true
+          talqeenVerified: false
         };
         const updated = typeof updater === 'function' ? updater(existing) : { ...existing, ...updater };
-        // Disable verified tick whenever Tanbeeh or Talqeen has 1+ dots; auto-restore when reduced back to 0
+        // If Tanbeeh > 0: Tanbeeh tick is unavailable; if Talqeen is 0, auto-tick Talqeen
         if (updated.tanbeeh > 0) {
           updated.tanbeehVerified = false;
+          if (updated.talqeen === 0) updated.talqeenVerified = true;
         } else if (existing.tanbeeh > 0 && updated.tanbeeh === 0) {
-          updated.tanbeehVerified = true;
+          updated.tanbeehVerified = updated.talqeen > 0;
+          if (updated.talqeen === 0) updated.talqeenVerified = false;
         }
+        // If Talqeen > 0: Talqeen tick is unavailable; if Tanbeeh is 0, auto-tick Tanbeeh
         if (updated.talqeen > 0) {
           updated.talqeenVerified = false;
+          if (updated.tanbeeh === 0) updated.tanbeehVerified = true;
         } else if (existing.talqeen > 0 && updated.talqeen === 0) {
-          updated.talqeenVerified = true;
+          updated.talqeenVerified = updated.tanbeeh > 0;
+          if (updated.tanbeeh === 0) updated.tanbeehVerified = false;
         }
         return { ...prev, [pageNum]: updated };
       });
@@ -1578,9 +1583,9 @@ export default function App({
               const x = gridStartX + idx * cellWidth;
               const ev = pageEvaluations[pNum] || {
                 tanbeeh: 0,
-                tanbeehVerified: true,
+                tanbeehVerified: false,
                 talqeen: 0,
-                talqeenVerified: true
+                talqeenVerified: false
               };
               const count = ev[countKey] || 0;
               const verified = ev[verifyKey] || false;
@@ -4564,7 +4569,7 @@ export default function App({
                                 {grid.columnsRtl.map((pNum) => {
                                   const ev = pageEvaluations[pNum] || {
                                     tanbeeh: 0,
-                                    tanbeehVerified: true
+                                    tanbeehVerified: false
                                   };
                                   return (
                                     <td
@@ -4608,7 +4613,7 @@ export default function App({
                                 {grid.columnsRtl.map((pNum) => {
                                   const ev = pageEvaluations[pNum] || {
                                     talqeen: 0,
-                                    talqeenVerified: true
+                                    talqeenVerified: false
                                   };
                                   return (
                                     <td

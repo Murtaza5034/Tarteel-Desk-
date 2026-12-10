@@ -408,15 +408,9 @@ export default function App({
   const [fetchError, setFetchError] = useState(null);
 
   // 3. Marking State Per Page: { [pageNumber]: { tanbeeh: number, tanbeehVerified: boolean, talqeen: number, talqeenVerified: boolean } }
+  // Page-level Tanbeeh & Talqeen tally (start clean with no sample markings)
   const [pageEvaluations, setPageEvaluations] = useState(
-    draft.pageEvaluations || {
-      1: {
-        tanbeeh: 0,
-        tanbeehVerified: true,
-        talqeen: 4,
-        talqeenVerified: false
-      }
-    }
+    draft.pageEvaluations || {}
   );
 
   // Active row focused for keyboard +/- and Mushaf word clicks ('tanbeeh' | 'talqeen')
@@ -431,30 +425,9 @@ export default function App({
   const [ahkaamDropdownOpen, setAhkaamDropdownOpen] = useState(false);
   const [ahkaamSearch, setAhkaamSearch] = useState('');
 
-  // Recorded Mistake Logs matching reference table structure
+  // Recorded Mistake Logs (start clean with no sample words)
   const [mistakeLogs, setMistakeLogs] = useState(
-    draft.mistakeLogs || [
-      {
-        id: 'sample-1',
-        date: '07/12/2026',
-        modeJuz: 'Tasmee (Juz 1)',
-        surahAyat: 'Surah: Al-Fatiha, Ayat: 7',
-        page: 1,
-        word: 'ٱلَّذِينَ',
-        type: 'TANBEEH',
-        ahkaam: ['حركات']
-      },
-      {
-        id: 'sample-2',
-        date: '07/12/2026',
-        modeJuz: 'Tasmee (Juz 1)',
-        surahAyat: 'Surah: Al-Fatiha, Ayat: 4',
-        page: 1,
-        word: 'مَٰلِكِ',
-        type: 'TANBEEH',
-        ahkaam: ['حركات']
-      }
-    ]
+    draft.mistakeLogs || []
   );
 
   // 5. Saved Session History (Persisted in local SQLite vault per teacher)
@@ -611,13 +584,33 @@ export default function App({
       setFetchError(null);
       setMushafLines(null);
       try {
-        // 1. Primary: Authentic 15-line Tajweed Misri/Madani Mushaf line-by-line API
-        const qRes = await fetch(
-          `https://api.quran.com/api/v4/verses/by_page/${currentPage}?words=true&word_fields=text_uthmani,text_uthmani_tajweed,line_number&per_page=50`
-        );
-        if (qRes.ok) {
-          const qData = await qRes.json();
-          if (active && Array.isArray(qData.verses) && qData.verses.length > 0) {
+        // 1. Primary: Same-origin backend proxy (works on V-Cloud / restricted firewall PCs)
+        let qData: any = null;
+        let fallbackCloudData: any = null;
+
+        try {
+          const proxyRes = await fetch(`/api/quran/page/${currentPage}`);
+          if (proxyRes.ok) {
+            const proxyJson = await proxyRes.json();
+            if (proxyJson?.source === 'qurancom' && Array.isArray(proxyJson.verses)) {
+              qData = { verses: proxyJson.verses };
+            } else if (proxyJson?.source === 'alqurancloud' && proxyJson.data) {
+              fallbackCloudData = proxyJson.data;
+            }
+          }
+        } catch {}
+
+        // 2. Direct Quran.com API fallback if proxy wasn't available
+        if (!qData && !fallbackCloudData) {
+          const qRes = await fetch(
+            `https://api.quran.com/api/v4/verses/by_page/${currentPage}?words=true&word_fields=text_uthmani,text_uthmani_tajweed,line_number&per_page=50`
+          );
+          if (qRes.ok) {
+            qData = await qRes.json();
+          }
+        }
+
+        if (qData && active && Array.isArray(qData.verses) && qData.verses.length > 0) {
             const juzNum = getJuzForPage(currentPage).juz;
             const ayahs = qData.verses.map((v: any) => {
               const [sNumStr, aNumStr] = String(v.verse_key || '1:1').split(':');
@@ -700,10 +693,14 @@ export default function App({
             setPageData({ number: currentPage, ayahs });
             setMushafLines(builtLines);
             return;
-          }
         }
 
-        // 2. Secondary fallback: alquran.cloud Uthmani page API
+        if (active && fallbackCloudData) {
+          setPageData(fallbackCloudData);
+          return;
+        }
+
+        // 3. Secondary fallback: alquran.cloud Uthmani page API
         const res = await fetch(`https://api.alquran.cloud/v1/page/${currentPage}/quran-uthmani`);
         if (!res.ok) throw new Error('Network error');
         const data = await res.json();
@@ -762,13 +759,11 @@ export default function App({
         for (const p of pages) {
           let verses: { verseKey: string; surahNumber: number; ayahNumber: number; text: string }[] = [];
           try {
-            const r = await fetch(
-              `https://api.quran.com/api/v4/verses/by_page/${p}?words=true&word_fields=text_uthmani&per_page=50`
-            );
-            if (r.ok) {
-              const d = await r.json();
-              if (Array.isArray(d.verses)) {
-                verses = d.verses.map((v: any) => {
+            const pr = await fetch(`/api/quran/page/${p}`);
+            if (pr.ok) {
+              const pd = await pr.json();
+              if (pd?.source === 'qurancom' && Array.isArray(pd.verses)) {
+                verses = pd.verses.map((v: any) => {
                   const [sStr, aStr] = String(v.verse_key || '1:1').split(':');
                   const words = (v.words || [])
                     .filter((w: any) => w.char_type_name === 'word')
@@ -780,9 +775,41 @@ export default function App({
                     text: words.join(' '),
                   };
                 });
+              } else if (pd?.source === 'alqurancloud' && Array.isArray(pd.data?.ayahs)) {
+                verses = pd.data.ayahs.map((a: any) => ({
+                  verseKey: `${a.surah.number}:${a.numberInSurah}`,
+                  surahNumber: a.surah.number,
+                  ayahNumber: a.numberInSurah,
+                  text: a.text,
+                }));
               }
             }
           } catch {}
+
+          if (verses.length === 0) {
+            try {
+              const r = await fetch(
+                `https://api.quran.com/api/v4/verses/by_page/${p}?words=true&word_fields=text_uthmani&per_page=50`
+              );
+              if (r.ok) {
+                const d = await r.json();
+                if (Array.isArray(d.verses)) {
+                  verses = d.verses.map((v: any) => {
+                    const [sStr, aStr] = String(v.verse_key || '1:1').split(':');
+                    const words = (v.words || [])
+                      .filter((w: any) => w.char_type_name === 'word')
+                      .map((w: any) => w.text_uthmani);
+                    return {
+                      verseKey: v.verse_key,
+                      surahNumber: Number(sStr) || 1,
+                      ayahNumber: Number(aStr) || 1,
+                      text: words.join(' '),
+                    };
+                  });
+                }
+              }
+            } catch {}
+          }
 
           if (verses.length === 0) {
             try {

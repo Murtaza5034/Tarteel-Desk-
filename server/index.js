@@ -91,6 +91,54 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
+// Same-origin Quran Page Proxy with in-memory cache (works even on restricted/V-Cloud networks)
+const quranPageCache = new Map();
+
+app.get('/api/quran/page/:page', async (req, res) => {
+  const page = Number(req.params.page);
+  if (!Number.isInteger(page) || page < 1 || page > 604) {
+    return res.status(400).json({ error: 'Page must be between 1 and 604.' });
+  }
+
+  if (quranPageCache.has(page)) {
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.json(quranPageCache.get(page));
+  }
+
+  try {
+    const qRes = await fetch(
+      `https://api.quran.com/api/v4/verses/by_page/${page}?words=true&word_fields=text_uthmani,text_uthmani_tajweed,line_number&per_page=50`,
+      { signal: AbortSignal.timeout(10000) }
+    );
+    if (qRes.ok) {
+      const qData = await qRes.json();
+      if (Array.isArray(qData?.verses) && qData.verses.length > 0) {
+        const payload = { source: 'qurancom', verses: qData.verses };
+        quranPageCache.set(page, payload);
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        return res.json(payload);
+      }
+    }
+  } catch {}
+
+  try {
+    const aRes = await fetch(`https://api.alquran.cloud/v1/page/${page}/quran-uthmani`, {
+      signal: AbortSignal.timeout(10000),
+    });
+    if (aRes.ok) {
+      const aData = await aRes.json();
+      if (aData?.code === 200 && aData?.data) {
+        const payload = { source: 'alqurancloud', data: aData.data };
+        quranPageCache.set(page, payload);
+        res.setHeader('Cache-Control', 'public, max-age=86400');
+        return res.json(payload);
+      }
+    }
+  } catch {}
+
+  res.status(502).json({ error: 'Unable to fetch Quran page from upstream APIs.' });
+});
+
 // Register a new Teacher account
 app.post('/api/auth/register', async (req, res) => {
   try {

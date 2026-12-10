@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
 import { db, initDb, DB_PATH, DB_MODE } from './db.js';
-import { hashPassword, verifyPassword, signToken, requireAuth } from './auth.js';
+import { hashPassword, verifyPassword, signToken, verifyToken, requireAuth } from './auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.resolve(__dirname, '..', 'dist');
@@ -23,9 +23,61 @@ function formatTeacher(row) {
     fullName: row.full_name,
     academyName: row.academy_name || '',
     email: row.email,
+    phone: row.phone || '',
     createdAt: row.created_at,
     lastLoginAt: row.last_login_at,
   };
+}
+
+function normalizePhone(raw) {
+  const cleaned = String(raw || '').trim().replace(/[^\d+]/g, '');
+  return cleaned;
+}
+
+function hashOtp(otp) {
+  return crypto.createHash('sha256').update(String(otp)).digest('hex');
+}
+
+async function findTeacherByPhone(rawPhone) {
+  const normalized = normalizePhone(rawPhone);
+  const digitsOnly = normalized.replace(/\D/g, '');
+  if (digitsOnly.length < 7) return null;
+
+  let teacher = await db.get('SELECT * FROM teachers WHERE phone = ?', [normalized]);
+  if (!teacher && digitsOnly.length >= 10) {
+    const last10 = digitsOnly.slice(-10);
+    const allWithPhones = await db.all("SELECT * FROM teachers WHERE phone <> ''");
+    teacher = allWithPhones.find((t) => normalizePhone(t.phone).replace(/\D/g, '').endsWith(last10)) || null;
+  }
+  return teacher;
+}
+
+async function sendSmsOtpIfConfigured(toPhone, otp) {
+  const sid = process.env.TWILIO_ACCOUNT_SID;
+  const token = process.env.TWILIO_AUTH_TOKEN;
+  const from = process.env.TWILIO_FROM_NUMBER;
+  if (!sid || !token || !from) {
+    return false;
+  }
+  const body = new URLSearchParams({
+    To: toPhone.startsWith('+') ? toPhone : `+${toPhone}`,
+    From: from,
+    Body: `Tarteel Desk verification code: ${otp}. Valid for 10 minutes.`,
+  });
+  const auth = Buffer.from(`${sid}:${token}`).toString('base64');
+  const resp = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Basic ${auth}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body,
+  });
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    throw new Error(`SMS provider error: ${resp.status} ${errText}`);
+  }
+  return true;
 }
 
 // Health check
@@ -45,6 +97,7 @@ app.post('/api/auth/register', async (req, res) => {
     const fullName = String(req.body?.fullName || '').trim();
     const academyName = String(req.body?.academyName || '').trim();
     const email = String(req.body?.email || '').trim().toLowerCase();
+    const phone = normalizePhone(req.body?.phone || '');
     const password = String(req.body?.password || '');
 
     if (fullName.length < 2) {
@@ -52,6 +105,9 @@ app.post('/api/auth/register', async (req, res) => {
     }
     if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       return res.status(400).json({ error: 'Please enter a valid email address.' });
+    }
+    if (phone && phone.replace(/\D/g, '').length < 7) {
+      return res.status(400).json({ error: 'Please enter a valid phone number.' });
     }
     if (password.length < 6) {
       return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
@@ -61,6 +117,12 @@ app.post('/api/auth/register', async (req, res) => {
     if (existing) {
       return res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
     }
+    if (phone) {
+      const existingPhone = await findTeacherByPhone(phone);
+      if (existingPhone) {
+        return res.status(409).json({ error: 'An account with this phone number already exists.' });
+      }
+    }
 
     const id = crypto.randomUUID();
     const now = new Date().toISOString();
@@ -68,9 +130,9 @@ app.post('/api/auth/register', async (req, res) => {
 
     await db.transaction(async (tx) => {
       await tx.run(
-        `INSERT INTO teachers (id, full_name, academy_name, email, password_hash, created_at, last_login_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        [id, fullName, academyName, email, passwordHash, now, now]
+        `INSERT INTO teachers (id, full_name, academy_name, email, phone, password_hash, created_at, last_login_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [id, fullName, academyName, email, phone, passwordHash, now, now]
       );
 
       await tx.run(
@@ -81,7 +143,7 @@ app.post('/api/auth/register', async (req, res) => {
     });
 
     const teacher = await db.get(
-      'SELECT id, full_name, academy_name, email, created_at, last_login_at FROM teachers WHERE id = ?',
+      'SELECT id, full_name, academy_name, email, phone, created_at, last_login_at FROM teachers WHERE id = ?',
       [id]
     );
 
@@ -130,6 +192,147 @@ app.post('/api/auth/login', async (req, res) => {
 // Get current authenticated teacher
 app.get('/api/auth/me', requireAuth, (req, res) => {
   res.json({ teacher: formatTeacher(req.teacher) });
+});
+
+// Update teacher's recovery phone number
+app.put('/api/auth/phone', requireAuth, async (req, res) => {
+  try {
+    const phone = normalizePhone(req.body?.phone || '');
+    if (phone.replace(/\D/g, '').length < 7) {
+      return res.status(400).json({ error: 'Please enter a valid phone number.' });
+    }
+    const existing = await findTeacherByPhone(phone);
+    if (existing && existing.id !== req.teacher.id) {
+      return res.status(409).json({ error: 'This phone number is already linked to another account.' });
+    }
+    await db.run('UPDATE teachers SET phone = ? WHERE id = ?', [phone, req.teacher.id]);
+    res.json({ ok: true, phone });
+  } catch (err) {
+    console.error('Update phone error:', err);
+    res.status(500).json({ error: 'Failed to update phone number.' });
+  }
+});
+
+// Forgot Password Step 1: Send 6-digit OTP to registered phone number
+app.post('/api/auth/forgot-password', async (req, res) => {
+  try {
+    const rawPhone = String(req.body?.phone || '');
+    const normalized = normalizePhone(rawPhone);
+    if (normalized.replace(/\D/g, '').length < 7) {
+      return res.status(400).json({ error: 'Please enter a valid phone number.' });
+    }
+
+    const teacher = await findTeacherByPhone(normalized);
+    if (!teacher) {
+      return res.status(404).json({
+        error: 'No teacher account found with this phone number.',
+      });
+    }
+
+    const otp = String(crypto.randomInt(100000, 999999));
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
+    const otpId = crypto.randomUUID();
+
+    await db.run(
+      `INSERT INTO password_reset_otps (id, teacher_id, phone, otp_hash, expires_at, used, created_at)
+       VALUES (?, ?, ?, ?, ?, 0, ?)`,
+      [otpId, teacher.id, teacher.phone, hashOtp(otp), expiresAt, now.toISOString()]
+    );
+
+    const smsSent = await sendSmsOtpIfConfigured(teacher.phone, otp);
+    const maskedPhone = teacher.phone.replace(/.(?=.{4})/g, '*');
+
+    res.json({
+      ok: true,
+      delivery: smsSent ? 'sms' : 'instant',
+      maskedPhone,
+      ...(smsSent ? {} : { demoOtp: otp }),
+    });
+  } catch (err) {
+    console.error('Forgot password error:', err);
+    res.status(500).json({ error: 'Failed to send OTP. Please try again.' });
+  }
+});
+
+// Forgot Password Step 2: Verify 6-digit OTP and issue short-lived reset token
+app.post('/api/auth/verify-otp', async (req, res) => {
+  try {
+    const rawPhone = String(req.body?.phone || '');
+    const otp = String(req.body?.otp || '').trim();
+    if (!/^\d{6}$/.test(otp)) {
+      return res.status(400).json({ error: 'Please enter the 6-digit OTP.' });
+    }
+
+    const teacher = await findTeacherByPhone(rawPhone);
+    if (!teacher) {
+      return res.status(404).json({ error: 'No account found for this phone number.' });
+    }
+
+    const latestOtp = await db.get(
+      `SELECT * FROM password_reset_otps
+       WHERE teacher_id = ? AND used = 0
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [teacher.id]
+    );
+
+    if (!latestOtp) {
+      return res.status(400).json({ error: 'No active OTP found. Please request a new OTP.' });
+    }
+    if (new Date(latestOtp.expires_at).getTime() < Date.now()) {
+      return res.status(400).json({ error: 'This OTP has expired. Please request a new OTP.' });
+    }
+    if (latestOtp.otp_hash !== hashOtp(otp)) {
+      return res.status(400).json({ error: 'Invalid OTP code. Please check and try again.' });
+    }
+
+    const resetToken = signToken({
+      sub: teacher.id,
+      purpose: 'password-reset',
+      otpId: latestOtp.id,
+    });
+
+    res.json({ ok: true, resetToken });
+  } catch (err) {
+    console.error('Verify OTP error:', err);
+    res.status(500).json({ error: 'Failed to verify OTP.' });
+  }
+});
+
+// Forgot Password Step 3: Reset password using verified reset token
+app.post('/api/auth/reset-password', async (req, res) => {
+  try {
+    const resetToken = String(req.body?.resetToken || '');
+    const newPassword = String(req.body?.newPassword || '');
+    if (newPassword.length < 6) {
+      return res.status(400).json({ error: 'New password must be at least 6 characters long.' });
+    }
+
+    const decoded = verifyToken(resetToken);
+    if (!decoded || decoded.purpose !== 'password-reset' || !decoded.sub || !decoded.otpId) {
+      return res.status(401).json({ error: 'Reset session expired. Please verify OTP again.' });
+    }
+
+    const otpRow = await db.get(
+      'SELECT * FROM password_reset_otps WHERE id = ? AND teacher_id = ? AND used = 0',
+      [decoded.otpId, decoded.sub]
+    );
+    if (!otpRow) {
+      return res.status(400).json({ error: 'This reset link was already used. Please request a new OTP.' });
+    }
+
+    const newHash = hashPassword(newPassword);
+    await db.transaction(async (tx) => {
+      await tx.run('UPDATE teachers SET password_hash = ? WHERE id = ?', [newHash, decoded.sub]);
+      await tx.run('UPDATE password_reset_otps SET used = 1 WHERE id = ?', [decoded.otpId]);
+    });
+
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Reset password error:', err);
+    res.status(500).json({ error: 'Failed to reset password.' });
+  }
 });
 
 // Load teacher's private workspace (students, live draft state, saved sessions)

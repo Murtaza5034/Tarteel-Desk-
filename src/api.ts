@@ -5,6 +5,7 @@ export interface TeacherUser {
   fullName: string;
   academyName: string;
   email: string;
+  phone?: string;
   createdAt: string;
   lastLoginAt: string | null;
 }
@@ -61,6 +62,7 @@ export const api = {
     fullName: string;
     academyName?: string;
     email: string;
+    phone?: string;
     password: string;
   }) =>
     apiFetch<{ token: string; teacher: TeacherUser }>('/api/auth/register', {
@@ -72,6 +74,33 @@ export const api = {
     apiFetch<{ token: string; teacher: TeacherUser }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  updatePhone: (phone: string) =>
+    apiFetch<{ ok: boolean; phone: string }>('/api/auth/phone', {
+      method: 'PUT',
+      body: JSON.stringify({ phone }),
+    }),
+
+  forgotPassword: (phone: string) =>
+    apiFetch<{ ok: boolean; delivery: 'sms' | 'instant'; maskedPhone: string; demoOtp?: string }>(
+      '/api/auth/forgot-password',
+      {
+        method: 'POST',
+        body: JSON.stringify({ phone }),
+      }
+    ),
+
+  verifyOtp: (phone: string, otp: string) =>
+    apiFetch<{ ok: boolean; resetToken: string }>('/api/auth/verify-otp', {
+      method: 'POST',
+      body: JSON.stringify({ phone, otp }),
+    }),
+
+  resetPassword: (resetToken: string, newPassword: string) =>
+    apiFetch<{ ok: boolean }>('/api/auth/reset-password', {
+      method: 'POST',
+      body: JSON.stringify({ resetToken, newPassword }),
     }),
 
   me: () => apiFetch<{ teacher: TeacherUser }>('/api/auth/me'),

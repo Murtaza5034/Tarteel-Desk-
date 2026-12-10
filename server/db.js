@@ -119,13 +119,29 @@ async function initDb() {
         full_name TEXT NOT NULL,
         academy_name TEXT NOT NULL DEFAULT '',
         email TEXT NOT NULL UNIQUE,
+        phone TEXT NOT NULL DEFAULT '',
         password_hash TEXT NOT NULL,
         created_at TEXT NOT NULL,
         last_login_at TEXT
       );
 
+      ALTER TABLE teachers ADD COLUMN IF NOT EXISTS phone TEXT NOT NULL DEFAULT '';
+
       CREATE INDEX IF NOT EXISTS idx_teachers_email_lower
         ON teachers (LOWER(email));
+
+      CREATE INDEX IF NOT EXISTS idx_teachers_phone
+        ON teachers (phone);
+
+      CREATE TABLE IF NOT EXISTS password_reset_otps (
+        id TEXT PRIMARY KEY,
+        teacher_id TEXT NOT NULL REFERENCES teachers(id) ON DELETE CASCADE,
+        phone TEXT NOT NULL,
+        otp_hash TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        used INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL
+      );
 
       CREATE TABLE IF NOT EXISTS teacher_workspace (
         teacher_id TEXT PRIMARY KEY REFERENCES teachers(id) ON DELETE CASCADE,
@@ -160,9 +176,20 @@ async function initDb() {
       full_name TEXT NOT NULL,
       academy_name TEXT NOT NULL DEFAULT '',
       email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      phone TEXT NOT NULL DEFAULT '',
       password_hash TEXT NOT NULL,
       created_at TEXT NOT NULL,
       last_login_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS password_reset_otps (
+      id TEXT PRIMARY KEY,
+      teacher_id TEXT NOT NULL REFERENCES teachers(id) ON DELETE CASCADE,
+      phone TEXT NOT NULL,
+      otp_hash TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      used INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS teacher_workspace (
@@ -189,6 +216,11 @@ async function initDb() {
     CREATE INDEX IF NOT EXISTS idx_marking_sessions_teacher
       ON marking_sessions(teacher_id, updated_at DESC);
   `);
+
+  const cols = sqliteDb.prepare('PRAGMA table_info(teachers)').all();
+  if (!cols.some((c) => c.name === 'phone')) {
+    sqliteDb.exec("ALTER TABLE teachers ADD COLUMN phone TEXT NOT NULL DEFAULT ''");
+  }
 }
 
 export { db, initDb, DATA_DIR, DB_PATH, DB_MODE };

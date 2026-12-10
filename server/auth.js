@@ -115,7 +115,7 @@ export async function requireAuth(req, res, next) {
     }
 
     const teacher = await db.get(
-      'SELECT id, full_name, academy_name, email, created_at, last_login_at FROM teachers WHERE id = ?',
+      'SELECT id, full_name, academy_name, email, phone, created_at, last_login_at FROM teachers WHERE id = ?',
       [decoded.sub]
     );
 

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
-import { db, DB_PATH } from './db.js';
+import { db, initDb, DB_PATH, DB_MODE } from './db.js';
 import { hashPassword, verifyPassword, signToken, requireAuth } from './auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -33,14 +33,14 @@ app.get('/api/health', (_req, res) => {
   res.json({
     ok: true,
     status: 'online',
-    storage: 'local-sqlite',
+    storage: DB_MODE,
     dbPath: DB_PATH,
     timestamp: new Date().toISOString(),
   });
 });
 
 // Register a new Teacher account
-app.post('/api/auth/register', (req, res) => {
+app.post('/api/auth/register', async (req, res) => {
   try {
     const fullName = String(req.body?.fullName || '').trim();
     const academyName = String(req.body?.academyName || '').trim();
@@ -57,7 +57,7 @@ app.post('/api/auth/register', (req, res) => {
       return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
     }
 
-    const existing = db.prepare('SELECT id FROM teachers WHERE email = ?').get(email);
+    const existing = await db.get('SELECT id FROM teachers WHERE LOWER(email) = LOWER(?)', [email]);
     if (existing) {
       return res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
     }
@@ -66,27 +66,24 @@ app.post('/api/auth/register', (req, res) => {
     const now = new Date().toISOString();
     const passwordHash = hashPassword(password);
 
-    db.exec('BEGIN');
-    try {
-      db.prepare(
+    await db.transaction(async (tx) => {
+      await tx.run(
         `INSERT INTO teachers (id, full_name, academy_name, email, password_hash, created_at, last_login_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`
-      ).run(id, fullName, academyName, email, passwordHash, now, now);
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [id, fullName, academyName, email, passwordHash, now, now]
+      );
 
-      db.prepare(
+      await tx.run(
         `INSERT INTO teacher_workspace (teacher_id, student_list_json, draft_state_json, updated_at)
-         VALUES (?, ?, ?, ?)`
-      ).run(id, JSON.stringify(DEFAULT_STUDENTS), JSON.stringify({}), now);
+         VALUES (?, ?, ?, ?)`,
+        [id, JSON.stringify(DEFAULT_STUDENTS), JSON.stringify({}), now]
+      );
+    });
 
-      db.exec('COMMIT');
-    } catch (err) {
-      db.exec('ROLLBACK');
-      throw err;
-    }
-
-    const teacher = db
-      .prepare('SELECT id, full_name, academy_name, email, created_at, last_login_at FROM teachers WHERE id = ?')
-      .get(id);
+    const teacher = await db.get(
+      'SELECT id, full_name, academy_name, email, created_at, last_login_at FROM teachers WHERE id = ?',
+      [id]
+    );
 
     const token = signToken({ sub: id, email });
     res.status(201).json({ token, teacher: formatTeacher(teacher) });
@@ -97,7 +94,7 @@ app.post('/api/auth/register', (req, res) => {
 });
 
 // Sign in as Teacher
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', async (req, res) => {
   try {
     const email = String(req.body?.email || '').trim().toLowerCase();
     const password = String(req.body?.password || '');
@@ -106,7 +103,7 @@ app.post('/api/auth/login', (req, res) => {
       return res.status(400).json({ error: 'Email and password are required.' });
     }
 
-    const teacher = db.prepare('SELECT * FROM teachers WHERE email = ?').get(email);
+    const teacher = await db.get('SELECT * FROM teachers WHERE LOWER(email) = LOWER(?)', [email]);
     if (!teacher) {
       return res.status(401).json({
         error: 'No account found for this email. Please switch to "Create Account" to register.',
@@ -117,7 +114,7 @@ app.post('/api/auth/login', (req, res) => {
     }
 
     const now = new Date().toISOString();
-    db.prepare('UPDATE teachers SET last_login_at = ? WHERE id = ?').run(now, teacher.id);
+    await db.run('UPDATE teachers SET last_login_at = ? WHERE id = ?', [now, teacher.id]);
 
     const token = signToken({ sub: teacher.id, email: teacher.email });
     res.json({
@@ -136,18 +133,20 @@ app.get('/api/auth/me', requireAuth, (req, res) => {
 });
 
 // Load teacher's private workspace (students, live draft state, saved sessions)
-app.get('/api/workspace', requireAuth, (req, res) => {
+app.get('/api/workspace', requireAuth, async (req, res) => {
   try {
-    let workspace = db
-      .prepare('SELECT student_list_json, draft_state_json, updated_at FROM teacher_workspace WHERE teacher_id = ?')
-      .get(req.teacher.id);
+    let workspace = await db.get(
+      'SELECT student_list_json, draft_state_json, updated_at FROM teacher_workspace WHERE teacher_id = ?',
+      [req.teacher.id]
+    );
 
     if (!workspace) {
       const now = new Date().toISOString();
-      db.prepare(
+      await db.run(
         `INSERT INTO teacher_workspace (teacher_id, student_list_json, draft_state_json, updated_at)
-         VALUES (?, ?, ?, ?)`
-      ).run(req.teacher.id, JSON.stringify(DEFAULT_STUDENTS), JSON.stringify({}), now);
+         VALUES (?, ?, ?, ?)`,
+        [req.teacher.id, JSON.stringify(DEFAULT_STUDENTS), JSON.stringify({}), now]
+      );
       workspace = {
         student_list_json: JSON.stringify(DEFAULT_STUDENTS),
         draft_state_json: '{}',
@@ -155,14 +154,13 @@ app.get('/api/workspace', requireAuth, (req, res) => {
       };
     }
 
-    const sessionRows = db
-      .prepare(
-        `SELECT payload_json FROM marking_sessions
-         WHERE teacher_id = ?
-         ORDER BY updated_at DESC
-         LIMIT 200`
-      )
-      .all(req.teacher.id);
+    const sessionRows = await db.all(
+      `SELECT payload_json FROM marking_sessions
+       WHERE teacher_id = ?
+       ORDER BY updated_at DESC
+       LIMIT 200`,
+      [req.teacher.id]
+    );
 
     const savedSessions = sessionRows
       .map((r) => {
@@ -187,20 +185,21 @@ app.get('/api/workspace', requireAuth, (req, res) => {
 });
 
 // Save student roster
-app.put('/api/workspace/students', requireAuth, (req, res) => {
+app.put('/api/workspace/students', requireAuth, async (req, res) => {
   try {
     const studentList = Array.isArray(req.body?.studentList) ? req.body.studentList : null;
     if (!studentList) {
       return res.status(400).json({ error: 'Invalid studentList payload.' });
     }
     const now = new Date().toISOString();
-    db.prepare(
+    await db.run(
       `INSERT INTO teacher_workspace (teacher_id, student_list_json, draft_state_json, updated_at)
        VALUES (?, ?, '{}', ?)
        ON CONFLICT(teacher_id) DO UPDATE SET
          student_list_json = excluded.student_list_json,
-         updated_at = excluded.updated_at`
-    ).run(req.teacher.id, JSON.stringify(studentList), now);
+         updated_at = excluded.updated_at`,
+      [req.teacher.id, JSON.stringify(studentList), now]
+    );
 
     res.json({ ok: true, updatedAt: now });
   } catch (err) {
@@ -210,20 +209,21 @@ app.put('/api/workspace/students', requireAuth, (req, res) => {
 });
 
 // Auto-save live marking draft state
-app.put('/api/workspace/draft', requireAuth, (req, res) => {
+app.put('/api/workspace/draft', requireAuth, async (req, res) => {
   try {
     const draftState = req.body?.draftState;
     if (!draftState || typeof draftState !== 'object') {
       return res.status(400).json({ error: 'Invalid draftState payload.' });
     }
     const now = new Date().toISOString();
-    db.prepare(
+    await db.run(
       `INSERT INTO teacher_workspace (teacher_id, student_list_json, draft_state_json, updated_at)
        VALUES (?, ?, ?, ?)
        ON CONFLICT(teacher_id) DO UPDATE SET
          draft_state_json = excluded.draft_state_json,
-         updated_at = excluded.updated_at`
-    ).run(req.teacher.id, JSON.stringify(DEFAULT_STUDENTS), JSON.stringify(draftState), now);
+         updated_at = excluded.updated_at`,
+      [req.teacher.id, JSON.stringify(DEFAULT_STUDENTS), JSON.stringify(draftState), now]
+    );
 
     res.json({ ok: true, updatedAt: now });
   } catch (err) {
@@ -233,7 +233,7 @@ app.put('/api/workspace/draft', requireAuth, (req, res) => {
 });
 
 // Save or update a completed marking session
-app.post('/api/sessions', requireAuth, (req, res) => {
+app.post('/api/sessions', requireAuth, async (req, res) => {
   try {
     const session = req.body?.session;
     if (!session || !session.id) {
@@ -241,7 +241,7 @@ app.post('/api/sessions', requireAuth, (req, res) => {
     }
 
     const now = new Date().toISOString();
-    db.prepare(
+    await db.run(
       `INSERT INTO marking_sessions (
          id, teacher_id, student_name, session_date, marking_mode,
          selected_juz, selected_surah, current_page, payload_json, created_at, updated_at
@@ -255,19 +255,20 @@ app.post('/api/sessions', requireAuth, (req, res) => {
          current_page = excluded.current_page,
          payload_json = excluded.payload_json,
          updated_at = excluded.updated_at
-       WHERE marking_sessions.teacher_id = excluded.teacher_id`
-    ).run(
-      String(session.id),
-      req.teacher.id,
-      String(session.studentName || ''),
-      String(session.sessionDate || ''),
-      String(session.markingMode || 'Tasmee'),
-      Number(session.selectedJuz || 1),
-      Number(session.selectedSurah || 1),
-      Number(session.currentPage || 1),
-      JSON.stringify(session),
-      now,
-      now
+       WHERE marking_sessions.teacher_id = excluded.teacher_id`,
+      [
+        String(session.id),
+        req.teacher.id,
+        String(session.studentName || ''),
+        String(session.sessionDate || ''),
+        String(session.markingMode || 'Tasmee'),
+        Number(session.selectedJuz || 1),
+        Number(session.selectedSurah || 1),
+        Number(session.currentPage || 1),
+        JSON.stringify(session),
+        now,
+        now,
+      ]
     );
 
     res.json({ ok: true, updatedAt: now });
@@ -278,10 +279,13 @@ app.post('/api/sessions', requireAuth, (req, res) => {
 });
 
 // Delete a saved marking session
-app.delete('/api/sessions/:id', requireAuth, (req, res) => {
+app.delete('/api/sessions/:id', requireAuth, async (req, res) => {
   try {
     const sessionId = String(req.params.id || '');
-    db.prepare('DELETE FROM marking_sessions WHERE id = ? AND teacher_id = ?').run(sessionId, req.teacher.id);
+    await db.run('DELETE FROM marking_sessions WHERE id = ? AND teacher_id = ?', [
+      sessionId,
+      req.teacher.id,
+    ]);
     res.json({ ok: true });
   } catch (err) {
     console.error('Delete session error:', err);
@@ -289,7 +293,7 @@ app.delete('/api/sessions/:id', requireAuth, (req, res) => {
   }
 });
 
-// Serve built frontend in production (for 24/7 single-command local server)
+// Serve built frontend in production
 if (fs.existsSync(DIST_DIR)) {
   app.use(express.static(DIST_DIR));
   app.get('/{*splat}', (_req, res) => {
@@ -298,7 +302,15 @@ if (fs.existsSync(DIST_DIR)) {
 }
 
 const HOST = process.env.HOST || '0.0.0.0';
-app.listen(PORT, HOST, () => {
-  console.log(`\n  Tarteel Desk Server running at http://${HOST}:${PORT}`);
-  console.log(`  SQLite Vault: ${DB_PATH}\n`);
-});
+
+initDb()
+  .then(() => {
+    app.listen(PORT, HOST, () => {
+      console.log(`\n  Tarteel Desk Server running at http://${HOST}:${PORT}`);
+      console.log(`  Database Mode: ${DB_MODE} (${DB_PATH})\n`);
+    });
+  })
+  .catch((err) => {
+    console.error('Failed to initialize database:', err);
+    process.exit(1);
+  });

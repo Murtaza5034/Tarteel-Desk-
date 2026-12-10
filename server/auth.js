@@ -12,6 +12,9 @@ function getOrCreateSecret() {
   if (fs.existsSync(SECRET_PATH)) {
     return fs.readFileSync(SECRET_PATH, 'utf8').trim();
   }
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
   const secret = crypto.randomBytes(48).toString('hex');
   fs.writeFileSync(SECRET_PATH, secret, { mode: 0o600 });
   return secret;
@@ -98,26 +101,32 @@ export function verifyToken(token) {
   }
 }
 
-export function requireAuth(req, res, next) {
-  const authHeader = req.headers.authorization || '';
-  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
-  if (!bearerToken) {
-    return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+export async function requireAuth(req, res, next) {
+  try {
+    const authHeader = req.headers.authorization || '';
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
+    if (!bearerToken) {
+      return res.status(401).json({ error: 'Authentication required. Please sign in.' });
+    }
+
+    const decoded = verifyToken(bearerToken);
+    if (!decoded || !decoded.sub) {
+      return res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
+    }
+
+    const teacher = await db.get(
+      'SELECT id, full_name, academy_name, email, created_at, last_login_at FROM teachers WHERE id = ?',
+      [decoded.sub]
+    );
+
+    if (!teacher) {
+      return res.status(401).json({ error: 'Teacher account not found.' });
+    }
+
+    req.teacher = teacher;
+    next();
+  } catch (err) {
+    console.error('Auth error:', err);
+    res.status(500).json({ error: 'Authentication check failed.' });
   }
-
-  const decoded = verifyToken(bearerToken);
-  if (!decoded || !decoded.sub) {
-    return res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
-  }
-
-  const teacher = db
-    .prepare('SELECT id, full_name, academy_name, email, created_at, last_login_at FROM teachers WHERE id = ?')
-    .get(decoded.sub);
-
-  if (!teacher) {
-    return res.status(401).json({ error: 'Teacher account not found.' });
-  }
-
-  req.teacher = teacher;
-  next();
 }

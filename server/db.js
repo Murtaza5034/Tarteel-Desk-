@@ -2,57 +2,193 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import pg from 'pg';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = process.env.DATA_DIR
   ? path.resolve(process.env.DATA_DIR)
   : path.join(__dirname, 'data');
 
-if (!fs.existsSync(DATA_DIR)) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+const DATABASE_URL = (process.env.DATABASE_URL || '').trim();
+const DB_MODE = DATABASE_URL ? 'postgres' : 'local-sqlite';
+const DB_PATH = DATABASE_URL ? 'postgresql (DATABASE_URL)' : path.join(DATA_DIR, 'hifz.db');
+
+let sqliteDb = null;
+let pgPool = null;
+
+if (DATABASE_URL) {
+  pgPool = new pg.Pool({
+    connectionString: DATABASE_URL,
+    ssl: DATABASE_URL.includes('localhost') || DATABASE_URL.includes('127.0.0.1')
+      ? false
+      : { rejectUnauthorized: false },
+    max: 20,
+    idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: 10000,
+  });
+} else {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  sqliteDb = new DatabaseSync(DB_PATH);
+  sqliteDb.exec('PRAGMA journal_mode = WAL;');
+  sqliteDb.exec('PRAGMA foreign_keys = ON;');
+  sqliteDb.exec('PRAGMA synchronous = NORMAL;');
 }
 
-const DB_PATH = path.join(DATA_DIR, 'hifz.db');
-const db = new DatabaseSync(DB_PATH);
+function toPgPlaceholders(sql) {
+  let idx = 0;
+  return sql.replace(/\?/g, () => `$${++idx}`);
+}
 
-db.exec('PRAGMA journal_mode = WAL;');
-db.exec('PRAGMA foreign_keys = ON;');
-db.exec('PRAGMA synchronous = NORMAL;');
+function createPgClientAdapter(client) {
+  return {
+    async get(sql, params = []) {
+      const res = await client.query(toPgPlaceholders(sql), params);
+      return res.rows[0];
+    },
+    async all(sql, params = []) {
+      const res = await client.query(toPgPlaceholders(sql), params);
+      return res.rows;
+    },
+    async run(sql, params = []) {
+      return client.query(toPgPlaceholders(sql), params);
+    },
+  };
+}
 
-db.exec(`
-  CREATE TABLE IF NOT EXISTS teachers (
-    id TEXT PRIMARY KEY,
-    full_name TEXT NOT NULL,
-    academy_name TEXT NOT NULL DEFAULT '',
-    email TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    password_hash TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    last_login_at TEXT
-  );
+const db = {
+  async get(sql, params = []) {
+    if (pgPool) {
+      const res = await pgPool.query(toPgPlaceholders(sql), params);
+      return res.rows[0];
+    }
+    return sqliteDb.prepare(sql).get(...params);
+  },
 
-  CREATE TABLE IF NOT EXISTS teacher_workspace (
-    teacher_id TEXT PRIMARY KEY REFERENCES teachers(id) ON DELETE CASCADE,
-    student_list_json TEXT NOT NULL,
-    draft_state_json TEXT NOT NULL DEFAULT '{}',
-    updated_at TEXT NOT NULL
-  );
+  async all(sql, params = []) {
+    if (pgPool) {
+      const res = await pgPool.query(toPgPlaceholders(sql), params);
+      return res.rows;
+    }
+    return sqliteDb.prepare(sql).all(...params);
+  },
 
-  CREATE TABLE IF NOT EXISTS marking_sessions (
-    id TEXT PRIMARY KEY,
-    teacher_id TEXT NOT NULL REFERENCES teachers(id) ON DELETE CASCADE,
-    student_name TEXT NOT NULL,
-    session_date TEXT NOT NULL,
-    marking_mode TEXT NOT NULL,
-    selected_juz INTEGER NOT NULL DEFAULT 1,
-    selected_surah INTEGER NOT NULL DEFAULT 1,
-    current_page INTEGER NOT NULL DEFAULT 1,
-    payload_json TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
-  );
+  async run(sql, params = []) {
+    if (pgPool) {
+      return pgPool.query(toPgPlaceholders(sql), params);
+    }
+    return sqliteDb.prepare(sql).run(...params);
+  },
 
-  CREATE INDEX IF NOT EXISTS idx_marking_sessions_teacher
-    ON marking_sessions(teacher_id, updated_at DESC);
-`);
+  async transaction(fn) {
+    if (pgPool) {
+      const client = await pgPool.connect();
+      try {
+        await client.query('BEGIN');
+        const result = await fn(createPgClientAdapter(client));
+        await client.query('COMMIT');
+        return result;
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        client.release();
+      }
+    }
 
-export { db, DATA_DIR, DB_PATH };
+    sqliteDb.exec('BEGIN');
+    try {
+      const result = await fn(db);
+      sqliteDb.exec('COMMIT');
+      return result;
+    } catch (err) {
+      try {
+        sqliteDb.exec('ROLLBACK');
+      } catch {}
+      throw err;
+    }
+  },
+};
+
+async function initDb() {
+  if (pgPool) {
+    await pgPool.query(`
+      CREATE TABLE IF NOT EXISTS teachers (
+        id TEXT PRIMARY KEY,
+        full_name TEXT NOT NULL,
+        academy_name TEXT NOT NULL DEFAULT '',
+        email TEXT NOT NULL UNIQUE,
+        password_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        last_login_at TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_teachers_email_lower
+        ON teachers (LOWER(email));
+
+      CREATE TABLE IF NOT EXISTS teacher_workspace (
+        teacher_id TEXT PRIMARY KEY REFERENCES teachers(id) ON DELETE CASCADE,
+        student_list_json TEXT NOT NULL,
+        draft_state_json TEXT NOT NULL DEFAULT '{}',
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS marking_sessions (
+        id TEXT PRIMARY KEY,
+        teacher_id TEXT NOT NULL REFERENCES teachers(id) ON DELETE CASCADE,
+        student_name TEXT NOT NULL,
+        session_date TEXT NOT NULL,
+        marking_mode TEXT NOT NULL,
+        selected_juz INTEGER NOT NULL DEFAULT 1,
+        selected_surah INTEGER NOT NULL DEFAULT 1,
+        current_page INTEGER NOT NULL DEFAULT 1,
+        payload_json TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_marking_sessions_teacher
+        ON marking_sessions(teacher_id, updated_at DESC);
+    `);
+    return;
+  }
+
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS teachers (
+      id TEXT PRIMARY KEY,
+      full_name TEXT NOT NULL,
+      academy_name TEXT NOT NULL DEFAULT '',
+      email TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      password_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      last_login_at TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS teacher_workspace (
+      teacher_id TEXT PRIMARY KEY REFERENCES teachers(id) ON DELETE CASCADE,
+      student_list_json TEXT NOT NULL,
+      draft_state_json TEXT NOT NULL DEFAULT '{}',
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS marking_sessions (
+      id TEXT PRIMARY KEY,
+      teacher_id TEXT NOT NULL REFERENCES teachers(id) ON DELETE CASCADE,
+      student_name TEXT NOT NULL,
+      session_date TEXT NOT NULL,
+      marking_mode TEXT NOT NULL,
+      selected_juz INTEGER NOT NULL DEFAULT 1,
+      selected_surah INTEGER NOT NULL DEFAULT 1,
+      current_page INTEGER NOT NULL DEFAULT 1,
+      payload_json TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_marking_sessions_teacher
+      ON marking_sessions(teacher_id, updated_at DESC);
+  `);
+}
+
+export { db, initDb, DATA_DIR, DB_PATH, DB_MODE };

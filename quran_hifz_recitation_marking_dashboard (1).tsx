@@ -454,6 +454,13 @@ export default function App({
 
   const dropdownRef = useRef(null);
   const reportSheetRef = useRef(null);
+  const clearedSessionBackupRef = useRef<{
+    pageEvaluations: any;
+    markedWords: any;
+    mistakeLogs: any[];
+    highlightedQuestionVerseKey: string | null;
+    mistakeWordInput: string;
+  } | null>(null);
 
   const isFirstStudentsSync = useRef(true);
   const isFirstDraftSync = useRef(true);
@@ -958,6 +965,50 @@ export default function App({
     [jumpToPage, showToast]
   );
 
+  const clearSessionWithUndo = useCallback(
+    (msg = 'Session cleared — press Ctrl+Z to restore') => {
+      const hasData =
+        Object.keys(pageEvaluations || {}).length > 0 ||
+        Object.keys(markedWords || {}).length > 0 ||
+        (mistakeLogs || []).length > 0 ||
+        Boolean(highlightedQuestionVerseKey) ||
+        Boolean(mistakeWordInput);
+
+      if (hasData) {
+        clearedSessionBackupRef.current = {
+          pageEvaluations: JSON.parse(JSON.stringify(pageEvaluations || {})),
+          markedWords: JSON.parse(JSON.stringify(markedWords || {})),
+          mistakeLogs: JSON.parse(JSON.stringify(mistakeLogs || [])),
+          highlightedQuestionVerseKey,
+          mistakeWordInput,
+        };
+      }
+
+      setPageEvaluations({});
+      setMarkedWords({});
+      setMistakeLogs([]);
+      setHighlightedQuestionVerseKey(null);
+      setMistakeWordInput('');
+      showToast(msg);
+    },
+    [pageEvaluations, markedWords, mistakeLogs, highlightedQuestionVerseKey, mistakeWordInput, showToast]
+  );
+
+  const restoreClearedSession = useCallback(() => {
+    const backup = clearedSessionBackupRef.current;
+    if (!backup) {
+      showToast('Nothing to restore');
+      return;
+    }
+    setPageEvaluations(backup.pageEvaluations);
+    setMarkedWords(backup.markedWords);
+    setMistakeLogs(backup.mistakeLogs);
+    setHighlightedQuestionVerseKey(backup.highlightedQuestionVerseKey);
+    setMistakeWordInput(backup.mistakeWordInput);
+    clearedSessionBackupRef.current = null;
+    showToast('Session restored ✓');
+  }, [showToast]);
+
   // =========================================================================
   // FULL KEYBOARD SHORTCUT CONTROLLER
   // =========================================================================
@@ -1015,6 +1066,12 @@ export default function App({
         return;
       }
 
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        restoreClearedSession();
+        return;
+      }
+
       if (e.key === 'ArrowRight') {
         e.preventDefault();
         setCurrentPage((p) => Math.min(604, p + 1));
@@ -1066,23 +1123,13 @@ export default function App({
         showToast(!bothPassed ? `Page ${currentPage} Full Passed ✓` : `Page ${currentPage} unmarked`);
       } else if (e.key.toLowerCase() === 'c' && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
-        setPageEvaluations({});
-        setMarkedWords({});
-        setMistakeLogs([]);
-        setHighlightedQuestionVerseKey(null);
-        setMistakeWordInput('');
-        showToast('Session cleared — ready for new marking');
+        clearSessionWithUndo('Session cleared — press Ctrl+Z to restore');
       } else if (e.key.toLowerCase() === 's' && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         handleSaveSession();
       } else if (e.key.toLowerCase() === 'd' && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
-        setPageEvaluations({});
-        setMarkedWords({});
-        setMistakeLogs([]);
-        setHighlightedQuestionVerseKey(null);
-        setMistakeWordInput('');
-        showToast('Current session deleted — ready for a new session');
+        clearSessionWithUndo('Current session deleted — press Ctrl+Z to restore');
       } else if (e.key.toLowerCase() === 'n' && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
         setShowAddStudentBox(true);
@@ -1097,6 +1144,7 @@ export default function App({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
     activeRowFocus,
+    clearSessionWithUndo,
     currentEval,
     currentPage,
     exportModalOpen,
@@ -1105,6 +1153,7 @@ export default function App({
     historyDrawerOpen,
     markingMode,
     quranFullscreen,
+    restoreClearedSession,
     selectedJuz,
     showToast,
     updatePageEval,
@@ -2276,15 +2325,8 @@ export default function App({
 
               <button
                 type="button"
-                onClick={() => {
-                  setPageEvaluations({});
-                  setMarkedWords({});
-                  setMistakeLogs([]);
-                  setHighlightedQuestionVerseKey(null);
-                  setMistakeWordInput('');
-                  showToast('Current session deleted — ready for a new session');
-                }}
-                title="Delete current session markings and start a new session"
+                onClick={() => clearSessionWithUndo('Current session deleted — press Ctrl+Z to restore')}
+                title="Delete current session markings and start a new session (Ctrl+Z to restore)"
                 className="flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700 shadow-xs transition hover:bg-rose-100 active:scale-95 cursor-pointer"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -2505,6 +2547,12 @@ export default function App({
                   C
                 </kbd>{' '}
                 Clear Session
+              </span>
+              <span>
+                <kbd className="rounded bg-[#FAF6EE] px-1.5 py-0.5 font-mono font-bold border border-[#C69C4B]/40">
+                  Ctrl+Z
+                </kbd>{' '}
+                Restore Session
               </span>
               <span>
                 <kbd className="rounded bg-[#FAF6EE] px-1.5 py-0.5 font-mono font-bold border border-[#C69C4B]/40">

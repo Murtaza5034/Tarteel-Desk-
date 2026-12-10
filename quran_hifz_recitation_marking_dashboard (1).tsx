@@ -442,6 +442,10 @@ export default function App({
       return [];
     }
   });
+  const [studentWorkspaces, setStudentWorkspaces] = useState<Record<string, any>>(
+    () => draft.studentWorkspaces || {}
+  );
+  const [historyFilterMode, setHistoryFilterMode] = useState<'student' | 'all'>('student');
   const [syncStatus, setSyncStatus] = useState<'saved' | 'saving' | 'error'>('saved');
   const [historyDrawerOpen, setHistoryDrawerOpen] = useState(false);
   const [exportModalOpen, setExportModalOpen] = useState(false);
@@ -505,6 +509,7 @@ export default function App({
           pageEvaluations,
           markedWords,
           mistakeLogs,
+          studentWorkspaces,
         })
         .then(() => setSyncStatus('saved'))
         .catch(() => setSyncStatus('error'));
@@ -527,6 +532,7 @@ export default function App({
     pageEvaluations,
     markedWords,
     mistakeLogs,
+    studentWorkspaces,
   ]);
 
   // Load Google Fonts for Misri Mushaf Uthmani calligraphy
@@ -1249,6 +1255,78 @@ export default function App({
     showToast(`Added "${trimmed}" to Mistakes & Ahkaam`);
   };
 
+  // Switch between students while preserving each student's own markings, mistakes & Mushaf state
+  const switchStudentWorkspace = useCallback(
+    (nextStudent: string, overrideWorkspaces?: Record<string, any>) => {
+      if (nextStudent === studentName && !overrideWorkspaces) return;
+
+      const baseMap = overrideWorkspaces ? { ...overrideWorkspaces } : { ...studentWorkspaces };
+      if (studentName && studentName !== nextStudent) {
+        baseMap[studentName] = {
+          sessionDate,
+          markingMode,
+          selectedJuz,
+          selectedSurah,
+          juzHaliBlockSize,
+          juzHaliStartPage,
+          juzHaliUseCustom,
+          juzHaliEndPage,
+          jadeedFromAyat,
+          jadeedToAyat,
+          currentPage,
+          pageEvaluations,
+          markedWords,
+          mistakeLogs,
+        };
+      }
+      setStudentWorkspaces(baseMap);
+
+      const nextWs = nextStudent ? baseMap[nextStudent] : null;
+      if (nextWs) {
+        if (nextWs.sessionDate) setSessionDate(nextWs.sessionDate);
+        if (nextWs.markingMode) setMarkingMode(nextWs.markingMode);
+        if (nextWs.selectedJuz) setSelectedJuz(nextWs.selectedJuz);
+        if (nextWs.selectedSurah) setSelectedSurah(nextWs.selectedSurah);
+        if (nextWs.juzHaliBlockSize) setJuzHaliBlockSize(nextWs.juzHaliBlockSize);
+        if (nextWs.juzHaliStartPage) setJuzHaliStartPage(nextWs.juzHaliStartPage);
+        if (typeof nextWs.juzHaliUseCustom === 'boolean') setJuzHaliUseCustom(nextWs.juzHaliUseCustom);
+        if (nextWs.juzHaliEndPage) setJuzHaliEndPage(nextWs.juzHaliEndPage);
+        if (nextWs.jadeedFromAyat) setJadeedFromAyat(nextWs.jadeedFromAyat);
+        if (nextWs.jadeedToAyat) setJadeedToAyat(nextWs.jadeedToAyat);
+        if (nextWs.currentPage) setCurrentPage(nextWs.currentPage);
+        setPageEvaluations(nextWs.pageEvaluations || {});
+        setMarkedWords(nextWs.markedWords || {});
+        setMistakeLogs(nextWs.mistakeLogs || []);
+      } else {
+        setPageEvaluations({});
+        setMarkedWords({});
+        setMistakeLogs([]);
+      }
+      setHighlightedQuestionVerseKey(null);
+      setMistakeWordInput('');
+      clearedSessionBackupRef.current = null;
+      setStudentName(nextStudent);
+    },
+    [
+      studentName,
+      studentWorkspaces,
+      sessionDate,
+      markingMode,
+      selectedJuz,
+      selectedSurah,
+      juzHaliBlockSize,
+      juzHaliStartPage,
+      juzHaliUseCustom,
+      juzHaliEndPage,
+      jadeedFromAyat,
+      jadeedToAyat,
+      currentPage,
+      pageEvaluations,
+      markedWords,
+      mistakeLogs,
+    ]
+  );
+
   // Add / Delete Student in Roster
   const handleAddNewStudent = (e) => {
     e.preventDefault();
@@ -1257,7 +1335,7 @@ export default function App({
     if (!studentList.includes(cleaned)) {
       setStudentList((prev) => [cleaned, ...prev]);
     }
-    setStudentName(cleaned);
+    switchStudentWorkspace(cleaned);
     setNewStudentInput('');
     setShowAddStudentBox(false);
     showToast(`Added student: ${cleaned}`);
@@ -1266,8 +1344,10 @@ export default function App({
   const handleDeleteCurrentStudent = () => {
     if (!studentName) return;
     const updated = studentList.filter((s) => s !== studentName);
+    const nextMap = { ...studentWorkspaces };
+    delete nextMap[studentName];
     setStudentList(updated);
-    setStudentName(updated[0] || '');
+    switchStudentWorkspace(updated[0] || '', nextMap);
     showToast('Student removed from roster');
   };
 
@@ -1299,7 +1379,40 @@ export default function App({
   };
 
   const handleLoadSession = (session) => {
-    setStudentName(session.studentName);
+    const targetName = session.studentName || studentName;
+    if (targetName && !studentList.includes(targetName)) {
+      setStudentList((prev) => [targetName, ...prev]);
+    }
+    const nextMap = { ...studentWorkspaces };
+    if (studentName && studentName !== targetName) {
+      nextMap[studentName] = {
+        sessionDate,
+        markingMode,
+        selectedJuz,
+        selectedSurah,
+        juzHaliBlockSize,
+        juzHaliStartPage,
+        juzHaliUseCustom,
+        juzHaliEndPage,
+        jadeedFromAyat,
+        jadeedToAyat,
+        currentPage,
+        pageEvaluations,
+        markedWords,
+        mistakeLogs,
+      };
+    }
+    nextMap[targetName] = {
+      sessionDate: session.sessionDate,
+      markingMode: session.markingMode,
+      selectedJuz: session.selectedJuz,
+      currentPage: session.currentPage,
+      pageEvaluations: session.pageEvaluations || {},
+      mistakeLogs: session.mistakeLogs || [],
+      markedWords: session.markedWords || {},
+    };
+    setStudentWorkspaces(nextMap);
+    setStudentName(targetName);
     setSessionDate(session.sessionDate);
     setMarkingMode(session.markingMode);
     setSelectedJuz(session.selectedJuz);
@@ -1308,7 +1421,7 @@ export default function App({
     setMistakeLogs(session.mistakeLogs || []);
     setMarkedWords(session.markedWords || {});
     setHistoryDrawerOpen(false);
-    showToast(`Loaded session from ${formatDisplayDate(session.sessionDate)}`);
+    showToast(`Loaded session for ${targetName} (${formatDisplayDate(session.sessionDate)})`);
   };
 
   const handleDeleteSession = async (id) => {
@@ -2428,7 +2541,7 @@ export default function App({
                 <div className="flex items-center gap-2">
                   <select
                     value={studentName}
-                    onChange={(e) => setStudentName(e.target.value)}
+                    onChange={(e) => switchStudentWorkspace(e.target.value)}
                     className="w-full rounded-2xl border border-[#C69C4B]/40 bg-white px-3.5 py-2.5 text-sm font-bold text-[#3D2716] shadow-inner outline-none focus:border-[#C69C4B]"
                   >
                     {studentList.length === 0 ? (
@@ -4819,35 +4932,86 @@ export default function App({
       {/* ===================================================================== */}
       {/* SAVED SESSIONS HISTORY DRAWER / MODAL                                 */}
       {/* ===================================================================== */}
-      {historyDrawerOpen && (
+      {historyDrawerOpen && (() => {
+        const studentSessions = studentName
+          ? savedSessions.filter(
+              (s) =>
+                String(s.studentName || '').trim().toUpperCase() ===
+                studentName.trim().toUpperCase()
+            )
+          : savedSessions;
+        const displayedSessions =
+          historyFilterMode === 'student' && studentName ? studentSessions : savedSessions;
+
+        return (
         <div className="no-print fixed inset-0 z-50 flex justify-end bg-[#3D2716]/50 backdrop-blur-xs">
           <div className="flex h-full w-full max-w-md flex-col border-l-2 border-[#C69C4B] bg-[#FAF6EE] p-5 shadow-2xl">
-            <div className="mb-4 flex items-center justify-between border-b border-[#C69C4B]/30 pb-3">
+            <div className="mb-3 flex items-center justify-between border-b border-[#C69C4B]/30 pb-3">
               <div className="flex items-center gap-2">
                 <History className="h-5 w-5 text-[#C69C4B]" />
                 <h3 className="text-base font-extrabold text-[#3D2716]">
-                  Saved Marking History ({savedSessions.length})
+                  Saved Marking History ({displayedSessions.length})
                 </h3>
               </div>
               <button
                 type="button"
                 onClick={() => setHistoryDrawerOpen(false)}
-                className="rounded-xl bg-white p-1.5 text-[#3D2716] hover:bg-stone-100"
+                className="rounded-xl bg-white p-1.5 text-[#3D2716] hover:bg-stone-100 cursor-pointer"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
 
+            {studentName && (
+              <div className="mb-3 grid grid-cols-2 gap-1.5 rounded-2xl border border-[#C69C4B]/35 bg-white p-1">
+                <button
+                  type="button"
+                  onClick={() => setHistoryFilterMode('student')}
+                  className={`truncate rounded-xl px-2 py-1.5 text-xs font-extrabold transition cursor-pointer ${
+                    historyFilterMode === 'student'
+                      ? 'bg-[#4A2E1B] text-white shadow-xs'
+                      : 'text-[#6E4D36] hover:text-[#3D2716]'
+                  }`}
+                >
+                  {studentName} ({studentSessions.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHistoryFilterMode('all')}
+                  className={`rounded-xl px-2 py-1.5 text-xs font-extrabold transition cursor-pointer ${
+                    historyFilterMode === 'all'
+                      ? 'bg-[#4A2E1B] text-white shadow-xs'
+                      : 'text-[#6E4D36] hover:text-[#3D2716]'
+                  }`}
+                >
+                  All Students ({savedSessions.length})
+                </button>
+              </div>
+            )}
+
             <div className="flex-1 space-y-3 overflow-y-auto pr-1">
-              {savedSessions.length === 0 ? (
+              {displayedSessions.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-[#C69C4B]/50 bg-white p-8 text-center">
-                  <p className="text-sm font-bold text-[#3D2716]">No Saved Sessions Yet</p>
+                  <p className="text-sm font-bold text-[#3D2716]">
+                    {historyFilterMode === 'student' && studentName
+                      ? `No Saved Sessions for ${studentName}`
+                      : 'No Saved Sessions Yet'}
+                  </p>
                   <p className="mt-1 text-xs text-[#6E4D36]">
                     Click &ldquo;Save Session&rdquo; in the top header to store student progress here.
                   </p>
+                  {historyFilterMode === 'student' && savedSessions.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setHistoryFilterMode('all')}
+                      className="mt-3 rounded-xl border border-[#C69C4B] bg-[#FAF6EE] px-3 py-1.5 text-xs font-extrabold text-[#3D2716] hover:bg-[#F3E9D2] cursor-pointer"
+                    >
+                      View All Students ({savedSessions.length})
+                    </button>
+                  )}
                 </div>
               ) : (
-                savedSessions.map((sess) => (
+                displayedSessions.map((sess) => (
                   <div
                     key={sess.id}
                     className="rounded-2xl border border-[#C69C4B]/40 bg-white p-4 shadow-xs"
@@ -4873,7 +5037,7 @@ export default function App({
                         type="button"
                         onClick={() => handleDeleteSession(sess.id)}
                         title="Delete saved session"
-                        className="rounded-xl p-1.5 text-stone-400 hover:bg-rose-50 hover:text-rose-600"
+                        className="rounded-xl p-1.5 text-stone-400 hover:bg-rose-50 hover:text-rose-600 cursor-pointer"
                       >
                         <Trash2 className="h-4 w-4" />
                       </button>
@@ -4882,7 +5046,7 @@ export default function App({
                     <button
                       type="button"
                       onClick={() => handleLoadSession(sess)}
-                      className="mt-3 w-full rounded-xl border border-[#C69C4B] bg-[#FAF6EE] py-2 text-xs font-extrabold text-[#3D2716] transition hover:bg-[#4A2E1B] hover:text-white"
+                      className="mt-3 w-full rounded-xl border border-[#C69C4B] bg-[#FAF6EE] py-2 text-xs font-extrabold text-[#3D2716] transition hover:bg-[#4A2E1B] hover:text-white cursor-pointer"
                     >
                       Open &amp; Resume Session
                     </button>
@@ -4892,7 +5056,8 @@ export default function App({
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* ===================================================================== */}
       {/* WHATSAPP SHARE MODAL (WHATSAPP / WHATSAPP BUSINESS + PNG / PDF)       */}

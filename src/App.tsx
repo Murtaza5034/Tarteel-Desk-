@@ -134,6 +134,8 @@ export default function App() {
         initialWorkspace={workspace}
         studioMode={studioMode}
         language={settings.language}
+        clockCityId={settings.clockCityId}
+        clockTimezone={settings.clockTimezone}
         onOpenSettings={() => setSettingsOpen(true)}
         onSwitchMode={() => setStudioMode((m) => (m === 'online' ? 'normal' : 'online'))}
         onLogout={handleLogout}

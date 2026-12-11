@@ -1,11 +1,14 @@
 import React, { useState, useEffect } from 'react';
-import { X, Moon, Sun, Languages, Check, KeyRound, Phone, CheckCircle2, AlertCircle, Loader2 } from 'lucide-react';
+import { X, Moon, Sun, Languages, Check, KeyRound, Phone, CheckCircle2, AlertCircle, Loader2, Globe, Search } from 'lucide-react';
 import { api, TeacherUser } from '../api';
 import PasswordResetOtpFlow from './PasswordResetOtpFlow';
+import { CLOCK_CITIES, formatCityClock, getEffectiveTimezone, resolveCityById } from '../utils/clockCities';
 
 export interface StudioSettings {
   darkMode: boolean;
   language: 'en' | 'ar';
+  clockCityId?: string;
+  clockTimezone?: string;
 }
 
 interface SettingsModalProps {
@@ -31,6 +34,14 @@ export default function SettingsModal({
   const [phoneMsg, setPhoneMsg] = useState<string | null>(null);
   const [phoneErr, setPhoneErr] = useState<string | null>(null);
   const [resetSuccessMsg, setResetSuccessMsg] = useState<string | null>(null);
+  const [citySearch, setCitySearch] = useState('');
+  const [previewNow, setPreviewNow] = useState(() => new Date());
+
+  useEffect(() => {
+    if (!open) return;
+    const id = window.setInterval(() => setPreviewNow(new Date()), 1000);
+    return () => window.clearInterval(id);
+  }, [open]);
 
   useEffect(() => {
     if (open) {
@@ -38,6 +49,7 @@ export default function SettingsModal({
       setPhoneMsg(null);
       setPhoneErr(null);
       setResetSuccessMsg(null);
+      setCitySearch('');
     }
   }, [open, teacher?.phone]);
 
@@ -195,6 +207,84 @@ export default function SettingsModal({
                 </button>
               </div>
             </div>
+
+            {/* Full-Screen Clock City & Timezone Selector */}
+            {(() => {
+              const activeCity = resolveCityById(settings.clockCityId);
+              const activeTz = getEffectiveTimezone(settings.clockCityId, settings.clockTimezone);
+              const liveClock = formatCityClock(previewNow, activeTz, settings.language);
+              const q = citySearch.trim().toLowerCase();
+              const filteredCities = q
+                ? CLOCK_CITIES.filter(
+                    (c) =>
+                      c.name.toLowerCase().includes(q) ||
+                      c.country.toLowerCase().includes(q) ||
+                      c.nameAr.includes(q) ||
+                      c.countryAr.includes(q) ||
+                      c.id === activeCity.id
+                  )
+                : CLOCK_CITIES;
+
+              return (
+                <div className="rounded-2xl border border-[#C69C4B]/40 bg-white p-4 space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5">
+                      <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#FAF6EE] border border-[#C69C4B]/40 text-[#8C6422]">
+                        <Globe className="h-4.5 w-4.5" />
+                      </div>
+                      <div>
+                        <p className="text-sm font-extrabold text-[#3D2716]">
+                          {isAr ? 'مدينة ساعة العرض الكامل' : 'Full-Screen Clock City'}
+                        </p>
+                        <p className="text-[11px] text-[#6E4D36]">
+                          {isAr ? 'يظهر التوقيت الحي في شاشة المصحف الكاملة' : 'Displayed live at center of Quran Full Screen'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border border-[#C69C4B]/45 bg-[#FAF6EE] px-2.5 py-1 text-right">
+                      <p className="font-mono text-xs font-extrabold tabular-nums text-[#3D2716]">
+                        {liveClock.hours}:{liveClock.minutes}:{liveClock.seconds}{' '}
+                        <span className="text-[10px] text-[#8C6422]">{liveClock.dayPeriod}</span>
+                      </p>
+                      <p className="text-[10px] font-bold text-[#6E4D36]">{liveClock.tzShort}</p>
+                    </div>
+                  </div>
+
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#8C6422]" />
+                    <input
+                      type="text"
+                      value={citySearch}
+                      onChange={(e) => setCitySearch(e.target.value)}
+                      placeholder={isAr ? 'ابحث عن مدينة أو دولة...' : 'Search city or country...'}
+                      className="w-full rounded-xl border border-[#C69C4B]/35 bg-[#FAF6EE] py-2 pl-8 pr-3 text-xs font-medium text-[#3D2716] placeholder:text-[#8C6422]/60 focus:border-[#C69C4B] focus:bg-white focus:outline-none"
+                    />
+                  </div>
+
+                  <select
+                    value={activeCity.id}
+                    onChange={(e) => {
+                      const chosen = resolveCityById(e.target.value);
+                      onUpdate({
+                        ...settings,
+                        clockCityId: chosen.id,
+                        clockTimezone: chosen.timezone || undefined,
+                      });
+                    }}
+                    className="w-full rounded-xl border border-[#C69C4B]/45 bg-[#FAF6EE] px-3 py-2.5 text-xs font-bold text-[#3D2716] focus:border-[#C69C4B] focus:bg-white focus:outline-none cursor-pointer"
+                  >
+                    {filteredCities.map((city) => (
+                      <option key={city.id} value={city.id}>
+                        {isAr
+                          ? `${city.nameAr} — ${city.countryAr}`
+                          : `${city.name} — ${city.country}`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              );
+            })()}
           </div>
         ) : (
           <div className="space-y-4">

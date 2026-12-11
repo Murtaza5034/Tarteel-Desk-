@@ -35,8 +35,8 @@
   }
   100% {
     opacity: 1;
-    transform: perspective(1400px) rotateY(0deg) translateX(0) scale(1);
-    filter: brightness(1);
+    transform: none;
+    filter: none;
   }
 }
 
@@ -48,8 +48,8 @@
   }
   100% {
     opacity: 1;
-    transform: perspective(1400px) rotateY(0deg) translateX(0) scale(1);
-    filter: brightness(1);
+    transform: none;
+    filter: none;
   }
 }
 

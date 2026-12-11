@@ -40,10 +40,17 @@ import {
   PanelRight,
   AlignCenter,
   MonitorPlay,
-  SlidersHorizontal
+  SlidersHorizontal,
+  Clock,
+  Play,
+  Pause,
+  MapPin,
+  Video
 } from 'lucide-react';
 import { api, TeacherUser, WorkspaceData } from './src/api';
 import TarteelDeskLogo from './src/components/TarteelDeskLogo';
+import TajweedPdfMushaf from './src/components/TajweedPdfMushaf';
+import { formatCityClock, formatDurationHMS, getEffectiveTimezone, resolveCityById } from './src/utils/clockCities';
 
 // Convert Quran.com Tajweed <rule class=...> markup into safe <span class="tj-...">
 const formatTajweedHtml = (raw?: string): string | null => {
@@ -325,6 +332,8 @@ interface HifzDashboardProps {
   initialWorkspace?: WorkspaceData;
   studioMode?: 'normal' | 'online';
   language?: 'en' | 'ar';
+  clockCityId?: string;
+  clockTimezone?: string;
   onOpenSettings?: () => void;
   onSwitchMode?: () => void;
   onLogout?: () => void;
@@ -335,6 +344,8 @@ export default function App({
   initialWorkspace,
   studioMode = 'normal',
   language = 'en',
+  clockCityId,
+  clockTimezone,
   onOpenSettings,
   onSwitchMode,
   onLogout,
@@ -382,12 +393,31 @@ export default function App({
   const [pageData, setPageData] = useState(null);
   const [mushafLines, setMushafLines] = useState<any[] | null>(null);
   const [mushafZoom, setMushafZoom] = useState<number>(100);
+  const [mushafEdition, setMushafEdition] = useState<'misri' | 'tajweed-pdf'>(() => {
+    try {
+      const saved = localStorage.getItem('hifz_mushaf_edition_v1');
+      if (saved === 'misri' || saved === 'tajweed-pdf') return saved;
+    } catch {}
+    return 'tajweed-pdf';
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('hifz_mushaf_edition_v1', mushafEdition);
+    } catch {}
+  }, [mushafEdition]);
   const [mushafHidden, setMushafHidden] = useState<boolean>(false);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [quranFullscreen, setQuranFullscreen] = useState<boolean>(false);
   const [onlineQuranAlign, setOnlineQuranAlign] = useState<'left' | 'center' | 'right'>('center');
   const [onlineMarkingOpen, setOnlineMarkingOpen] = useState<boolean>(false);
   const [onlineAhkaamOpen, setOnlineAhkaamOpen] = useState<boolean>(false);
+  const [clockNow, setClockNow] = useState<Date>(() => new Date());
+  const [classTimerSeconds, setClassTimerSeconds] = useState<number>(0);
+  const [classTimerRunning, setClassTimerRunning] = useState<boolean>(false);
+  const mushafStageRef = useRef<HTMLDivElement | null>(null);
+  const mushafCardRef = useRef<HTMLDivElement | null>(null);
+  const [mushafStageSize, setMushafStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [mushafNaturalSize, setMushafNaturalSize] = useState<{ w: number; h: number }>({ w: 545, h: 700 });
   const [pageTurnDir, setPageTurnDir] = useState<'next' | 'prev'>('next');
   const prevPageRef = useRef<number>(draft.currentPage || 1);
   const [murajahQuestion, setMurajahQuestion] = useState<{
@@ -572,6 +602,73 @@ export default function App({
     document.addEventListener('fullscreenchange', onFsChange);
     return () => document.removeEventListener('fullscreenchange', onFsChange);
   }, []);
+
+  // Auto-start class timer when Quran Full Screen opens; pause when it closes
+  useEffect(() => {
+    if (quranFullscreen) {
+      setClockNow(new Date());
+      setClassTimerRunning(true);
+    } else {
+      setClassTimerRunning(false);
+    }
+  }, [quranFullscreen]);
+
+  // Tick live city clock every second while Quran Full Screen is open
+  useEffect(() => {
+    if (!quranFullscreen) return;
+    const id = window.setInterval(() => setClockNow(new Date()), 1000);
+    return () => window.clearInterval(id);
+  }, [quranFullscreen]);
+
+  // Tick class duration timer every second while running in Quran Full Screen
+  useEffect(() => {
+    if (!quranFullscreen || !classTimerRunning) return;
+    const id = window.setInterval(() => {
+      setClassTimerSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [quranFullscreen, classTimerRunning]);
+
+  // Dynamically measure full-screen Mushaf stage & natural card size for zero-scroll fit
+  useEffect(() => {
+    if (!quranFullscreen) return;
+    const measure = () => {
+      const stage = mushafStageRef.current;
+      const card = mushafCardRef.current;
+      if (stage) {
+        setMushafStageSize({ w: stage.clientWidth, h: stage.clientHeight });
+      }
+      if (card) {
+        const w = card.offsetWidth || 545;
+        const h = card.offsetHeight || 700;
+        setMushafNaturalSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+      }
+    };
+    measure();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    if (ro) {
+      if (mushafStageRef.current) ro.observe(mushafStageRef.current);
+      if (mushafCardRef.current) ro.observe(mushafCardRef.current);
+    }
+    window.addEventListener('resize', measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [quranFullscreen, studioMode, onlineQuranAlign, currentPage, mushafLines, mushafEdition]);
+
+  const mushafFullScale = useMemo(() => {
+    if (!quranFullscreen) return 1;
+    const { w: availW, h: availH } = mushafStageSize;
+    const { w: natW, h: natH } = mushafNaturalSize;
+    if (!availW || !availH || !natW || !natH) return 1;
+    const fitScale = Math.min(availW / natW, availH / natH);
+    const ratio =
+      mushafZoom <= 100
+        ? 0.75 + ((mushafZoom - 70) / 30) * 0.235
+        : 0.985 + ((mushafZoom - 100) / 40) * 0.015;
+    return Math.max(0.35, fitScale * ratio);
+  }, [quranFullscreen, mushafStageSize, mushafNaturalSize, mushafZoom]);
 
   const toggleFullscreen = async () => {
     try {
@@ -2714,50 +2811,165 @@ export default function App({
           <section
             className={
               quranFullscreen
-                ? `fixed inset-0 z-50 flex flex-col overflow-y-auto bg-[#FAF6EE] p-3 sm:p-5 ${
-                    studioMode === 'online'
-                      ? onlineQuranAlign === 'left'
-                        ? 'items-start'
-                        : onlineQuranAlign === 'right'
-                        ? 'items-end'
-                        : 'items-center'
-                      : 'items-center'
-                  }`
+                ? 'fixed inset-0 z-50 flex h-dvh w-screen flex-col overflow-hidden bg-[#FAF6EE] px-2.5 py-1.5 sm:px-4 sm:py-2'
                 : 'lg:col-span-7'
             }
           >
-            <div
-              className={
-                quranFullscreen
-                  ? `my-auto flex w-full flex-col ${
-                      studioMode === 'online'
-                        ? onlineQuranAlign === 'left'
-                          ? 'items-start'
-                          : onlineQuranAlign === 'right'
-                          ? 'items-end'
-                          : 'items-center'
-                        : 'items-center'
-                    }`
-                  : ''
-              }
-            >
-            {/* Full-Screen Quran Upper Tanbeeh / Talqeen & Ahkaam Toggle & Panels (Normal + Online Modes) */}
-            {quranFullscreen && (
-              <div
-                className={`fixed top-4 z-50 flex flex-col ${
-                  studioMode === 'online' && onlineQuranAlign === 'right'
-                    ? 'left-4 items-start'
-                    : 'right-4 items-end'
-                }`}
-              >
-                <div className="flex flex-wrap items-center gap-2">
+            {/* Full-Screen Quran Top HUD: Corner Class Timer + Center City Clock + Tanbeeh/Ahkaam */}
+            {quranFullscreen && (() => {
+              const activeCity = resolveCityById(clockCityId);
+              const activeTz = getEffectiveTimezone(clockCityId, clockTimezone);
+              const cityClock = formatCityClock(clockNow, activeTz, language);
+              const isRightAligned = studioMode === 'online' && onlineQuranAlign === 'right';
+
+              return (
+                <div className="mx-auto mb-1.5 grid w-full max-w-[1520px] shrink-0 grid-cols-1 items-center gap-1.5 md:grid-cols-[1fr_auto_1fr] z-50">
+                  {/* Corner 1: Auto-Start Class Duration Timer (Compact) */}
+                  <div
+                    className={`justify-self-center ${
+                      isRightAligned
+                        ? 'md:order-3 md:justify-self-end'
+                        : 'md:order-1 md:justify-self-start'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 rounded-xl border border-[#C69C4B]/70 bg-white/95 px-2.5 py-1 shadow-sm backdrop-blur-sm">
+                      <div className="flex flex-col">
+                        <div className="flex items-center gap-1">
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              classTimerRunning
+                                ? 'bg-emerald-500 animate-pulse shadow-[0_0_6px_rgba(16,185,129,0.7)]'
+                                : 'bg-amber-500'
+                            }`}
+                          />
+                          <span
+                            className={`text-[9px] font-extrabold uppercase tracking-wider ${
+                              classTimerRunning ? 'text-emerald-700' : 'text-amber-700'
+                            }`}
+                          >
+                            {classTimerRunning
+                              ? isAr
+                                ? 'وقت الحصة'
+                                : 'Class Time'
+                              : isAr
+                              ? 'متوقف'
+                              : 'Paused'}
+                          </span>
+                        </div>
+                        <span className="font-mono text-sm sm:text-base font-black tabular-nums tracking-tight text-[#3D2716] leading-none">
+                          {formatDurationHMS(classTimerSeconds)}
+                        </span>
+                      </div>
+
+                      <div className="h-6 w-[1px] bg-[#C69C4B]/30" />
+
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setClassTimerRunning((r) => !r)}
+                          title={
+                            classTimerRunning
+                              ? isAr
+                                ? 'إيقاف مؤقت'
+                                : 'Pause Class Timer'
+                              : isAr
+                              ? 'استئناف'
+                              : 'Resume Class Timer'
+                          }
+                          className={`flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] font-extrabold transition cursor-pointer ${
+                            classTimerRunning
+                              ? 'border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                              : 'bg-[#4A2E1B] text-[#E5C271] hover:bg-[#3D2716] shadow-xs'
+                          }`}
+                        >
+                          {classTimerRunning ? (
+                            <>
+                              <Pause className="h-3 w-3" />
+                              <span className="hidden sm:inline">{isAr ? 'إيقاف' : 'Pause'}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Play className="h-3 w-3 fill-current" />
+                              <span className="hidden sm:inline">{isAr ? 'متابعة' : 'Resume'}</span>
+                            </>
+                          )}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setClassTimerSeconds(0);
+                            setClassTimerRunning(true);
+                          }}
+                          title={isAr ? 'إعادة ضبط المؤقت' : 'Reset Class Timer'}
+                          className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#C69C4B]/40 bg-[#FAF6EE] text-[#6E4D36] transition hover:bg-[#F3E9D2] hover:text-[#3D2716] cursor-pointer"
+                        >
+                          <RotateCcw className="h-3 w-3" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Center: Compact Stylish City Clock */}
+                  <div className="md:order-2 justify-self-center">
+                    <div className="relative overflow-hidden rounded-xl border border-[#C69C4B] bg-gradient-to-b from-[#3D2716] via-[#4A2E1B] to-[#321E10] px-3.5 py-1 text-[#FAF6EE] shadow-md">
+                      <div className="pointer-events-none absolute inset-x-4 top-0 h-[1px] bg-gradient-to-r from-transparent via-[#E5C271]/80 to-transparent" />
+
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() => onOpenSettings?.()}
+                          title={isAr ? 'تغيير المدينة من الإعدادات' : 'Change clock city in Settings'}
+                          className="inline-flex items-center gap-1 rounded-full border border-[#E5C271]/30 bg-[#FAF6EE]/10 px-2 py-0.5 text-[10px] font-bold tracking-wide text-[#E5C271] transition hover:bg-[#FAF6EE]/20 cursor-pointer"
+                        >
+                          <MapPin className="h-2.5 w-2.5 text-[#E5C271]" />
+                          <span>{isAr ? activeCity.nameAr : activeCity.name}</span>
+                          <span className="text-[#E5C271]/60">•</span>
+                          <span className="font-mono text-[9px] uppercase text-[#E5C271]/90">
+                            {cityClock.tzShort}
+                          </span>
+                        </button>
+
+                        <div className="flex items-baseline gap-1">
+                          <span className="font-mono text-lg sm:text-xl font-black tabular-nums tracking-tight text-white">
+                            {cityClock.hours}
+                            <span className="mx-0.5 text-[#E5C271]">:</span>
+                            {cityClock.minutes}
+                          </span>
+                          <span className="font-mono text-xs font-extrabold tabular-nums text-[#E5C271]">
+                            :{cityClock.seconds}
+                          </span>
+                          {cityClock.dayPeriod && (
+                            <span className="ml-0.5 rounded border border-[#E5C271]/35 bg-[#E5C271]/15 px-1 py-0.2 text-[9px] font-extrabold tracking-wider text-[#E5C271]">
+                              {cityClock.dayPeriod}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="hidden lg:flex items-center gap-1 text-[10px] font-semibold tracking-wide text-[#E5C271]/80">
+                          <Clock className="h-2.5 w-2.5 text-[#E5C271]/70" />
+                          <span>{cityClock.dateLabel}</span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Corner 2: Compact Upper Tanbeeh / Talqeen & Ahkaam */}
+                  <div
+                    className={`relative flex flex-col justify-self-center ${
+                      isRightAligned
+                        ? 'md:order-1 md:justify-self-start items-start'
+                        : 'md:order-3 md:justify-self-end items-end'
+                    }`}
+                  >
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => {
                       setOnlineMarkingOpen((o) => !o);
                       setOnlineAhkaamOpen(false);
                     }}
-                    className={`flex items-center gap-1.5 rounded-xl border-2 px-3.5 py-2 text-xs font-extrabold shadow-lg transition cursor-pointer ${
+                    className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-extrabold shadow-sm transition cursor-pointer ${
                       onlineMarkingOpen
                         ? 'border-[#4A2E1B] bg-[#4A2E1B] text-[#E5C271]'
                         : 'border-[#C69C4B] bg-white text-[#3D2716] hover:bg-[#FAF6EE]'
@@ -2765,12 +2977,12 @@ export default function App({
                   >
                     {onlineMarkingOpen ? (
                       <>
-                        <X className="h-3.5 w-3.5" />
+                        <X className="h-3 w-3" />
                         <span>{isAr ? 'إغلاق التقييم' : 'Close Marking'}</span>
                       </>
                     ) : (
                       <>
-                        <SlidersHorizontal className="h-3.5 w-3.5 text-[#C69C4B]" />
+                        <SlidersHorizontal className="h-3 w-3 text-[#C69C4B]" />
                         <span>{isAr ? 'تقييم التنبيه والتلقين' : 'Tanbeeh / Talqeen'}</span>
                       </>
                     )}
@@ -2783,22 +2995,22 @@ export default function App({
                       setOnlineMarkingOpen(false);
                     }}
                     title={isAr ? 'اختيار الأحكام والمخارج' : 'Select Ahkaam & Makharij'}
-                    className={`flex items-center gap-1.5 rounded-xl border-2 px-3.5 py-2 text-xs font-extrabold shadow-lg transition cursor-pointer ${
+                    className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-[11px] font-extrabold shadow-sm transition cursor-pointer ${
                       onlineAhkaamOpen
                         ? 'border-[#4A2E1B] bg-[#4A2E1B] text-[#E5C271]'
                         : 'border-[#C69C4B] bg-white text-[#3D2716] hover:bg-[#FAF6EE]'
                     }`}
                   >
                     {onlineAhkaamOpen ? (
-                      <X className="h-3.5 w-3.5" />
+                      <X className="h-3 w-3" />
                     ) : (
-                      <Sparkles className="h-3.5 w-3.5 text-[#C69C4B]" />
+                      <Sparkles className="h-3 w-3 text-[#C69C4B]" />
                     )}
-                    <span className={isAr ? 'font-al-kanz text-sm' : ''}>
+                    <span className={isAr ? 'font-al-kanz text-xs' : ''}>
                       {isAr ? 'الأحكام' : 'Ahkaam'}
                     </span>
                     <span
-                      className={`rounded-full px-1.5 py-0.2 text-[10px] font-extrabold ${
+                      className={`rounded-full px-1.5 py-0.2 text-[9px] font-extrabold ${
                         onlineAhkaamOpen
                           ? 'bg-[#E5C271]/20 text-[#E5C271]'
                           : 'bg-emerald-100 text-emerald-800'
@@ -2810,7 +3022,11 @@ export default function App({
                 </div>
 
                 {onlineMarkingOpen && (
-                  <div className="mt-2 w-72 rounded-2xl border-2 border-[#C69C4B] bg-white p-3.5 shadow-2xl space-y-2.5">
+                  <div
+                    className={`absolute top-full mt-2 z-50 w-72 rounded-2xl border-2 border-[#C69C4B] bg-white p-3.5 shadow-2xl space-y-2.5 ${
+                      isRightAligned ? 'left-0' : 'right-0'
+                    }`}
+                  >
                     <div className="flex items-center justify-between border-b border-[#C69C4B]/25 pb-1.5">
                       <span className="text-xs font-extrabold text-[#3D2716]">
                         {isAr ? `صفحة ${currentPage}` : `Page ${currentPage} Marking`}
@@ -2963,7 +3179,11 @@ export default function App({
                 )}
 
                 {onlineAhkaamOpen && (
-                  <div className="mt-2 w-[calc(100vw-2rem)] max-w-sm sm:w-96 rounded-2xl border-2 border-[#C69C4B] bg-white p-3.5 shadow-2xl space-y-2.5">
+                  <div
+                    className={`absolute top-full mt-2 z-50 w-[calc(100vw-2rem)] max-w-sm sm:w-96 rounded-2xl border-2 border-[#C69C4B] bg-white p-3.5 shadow-2xl space-y-2.5 ${
+                      isRightAligned ? 'left-0' : 'right-0'
+                    }`}
+                  >
                     <div className="flex items-center justify-between border-b border-[#C69C4B]/25 pb-2">
                       <div className="flex items-center gap-2">
                         <span className={`text-xs font-extrabold text-[#3D2716] ${isAr ? 'font-al-kanz text-sm' : ''}`}>
@@ -3011,40 +3231,171 @@ export default function App({
                     {renderAhkaamGridTable(true)}
                   </div>
                 )}
-              </div>
-            )}
+                  </div>
+                </div>
+              );
+            })()}
 
+            <div
+              className={
+                quranFullscreen
+                  ? 'mx-auto flex min-h-0 w-full max-w-[1520px] flex-1 items-stretch justify-center gap-4 lg:gap-6'
+                  : ''
+              }
+            >
+              {/* Fatemi Design PiP Video Call Stage Frame (Compact side container when Online Mode is Left/Right) */}
+              {quranFullscreen && studioMode === 'online' && onlineQuranAlign !== 'center' && (
+                <div
+                  className={`hidden md:flex w-[28%] lg:w-[26%] max-w-[360px] shrink-0 items-center justify-center p-1 ${
+                    onlineQuranAlign === 'right' ? 'order-1' : 'order-2'
+                  }`}
+                >
+                  <div className="relative flex h-full w-full max-w-[700px] max-h-[820px] flex-col justify-between overflow-hidden rounded-[28px] border-2 border-[#C69C4B] bg-gradient-to-b from-[#FFFDF7] via-[#FAF6EE] to-[#F4EBD4]/70 p-4 sm:p-5 shadow-[0_18px_45px_-16px_rgba(61,39,22,0.24)]">
+                    {/* Inner Fatemi Double Border */}
+                    <div className="pointer-events-none absolute inset-2.5 rounded-[20px] border border-[#C69C4B]/45" />
+                    <div className="pointer-events-none absolute inset-3.5 rounded-[16px] border border-[#C69C4B]/20" />
+
+                    {/* Four Fatemi 8-Pointed Geometric Star Corner Medallions */}
+                    {(['top-3 left-3', 'top-3 right-3', 'bottom-3 left-3', 'bottom-3 right-3'] as const).map(
+                      (pos, idx) => (
+                        <svg
+                          key={idx}
+                          viewBox="0 0 36 36"
+                          className={`pointer-events-none absolute ${pos} h-7 w-7 text-[#C69C4B]/80`}
+                          fill="none"
+                        >
+                          <polygon
+                            points="18,2 22,14 34,18 22,22 18,34 14,22 2,18 14,14"
+                            stroke="currentColor"
+                            strokeWidth="1.4"
+                            fill="#FAF6EE"
+                          />
+                          <rect
+                            x="11"
+                            y="11"
+                            width="14"
+                            height="14"
+                            transform="rotate(45 18 18)"
+                            stroke="currentColor"
+                            strokeWidth="1.2"
+                          />
+                          <circle cx="18" cy="18" r="2.5" fill="currentColor" />
+                        </svg>
+                      )
+                    )}
+
+                    {/* Top Fatemi Arch Crest */}
+                    <div className="relative z-10 flex flex-col items-center pt-1">
+                      <svg viewBox="0 0 220 26" className="h-5 w-48 text-[#C69C4B]" fill="none">
+                        <path
+                          d="M4 22 C45 22, 78 6, 110 2 C142 6, 175 22, 216 22"
+                          stroke="currentColor"
+                          strokeWidth="1.8"
+                        />
+                        <path
+                          d="M28 22 C60 22, 85 11, 110 7 C135 11, 160 22, 192 22"
+                          stroke="currentColor"
+                          strokeWidth="1"
+                          opacity="0.6"
+                        />
+                        <circle cx="110" cy="4" r="2.5" fill="currentColor" />
+                      </svg>
+                      <div className="mt-1 inline-flex items-center gap-2 rounded-full border border-[#C69C4B]/55 bg-white/90 px-3.5 py-1 shadow-xs">
+                        <Video className="h-3.5 w-3.5 text-[#8C6422]" />
+                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#3D2716]">
+                          {isAr ? 'إطار الاتصال المرئي (PiP)' : 'Live Class • PiP Video Frame'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Center Uncluttered PiP Target Stage */}
+                    <div className="relative z-10 my-3 flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-[#C69C4B]/45 bg-white/55 p-6 text-center">
+                      <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl border border-[#C69C4B]/40 bg-[#FAF6EE] text-[#8C6422] shadow-xs">
+                        <Video className="h-7 w-7 opacity-80" />
+                      </div>
+                      <p className="text-sm font-extrabold text-[#3D2716]">
+                        {isAr ? 'ضع نافذة الفيديو العائمة (PiP) هنا' : 'Place PiP Video Call Window Here'}
+                      </p>
+                      <p className="mt-1 max-w-xs text-[11px] font-medium text-[#6E4D36]">
+                        {isAr
+                          ? 'اسحب نافذة الفيديو المصغرة من زووم أو ميت أو واتساب داخل هذا الإطار الفاطمي'
+                          : 'Drag your Zoom, Google Meet, or WhatsApp Picture-in-Picture window inside this Fatemi frame'}
+                      </p>
+                      {studentName && (
+                        <div className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-[#C69C4B]/40 bg-[#FAF6EE] px-3 py-1 text-xs font-bold text-[#4A2E1B]">
+                          <User className="h-3.5 w-3.5 text-[#C69C4B]" />
+                          <span>{studentName}</span>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Bottom Fatemi Studio Footer */}
+                    <div className="relative z-10 flex items-center justify-center pb-0.5">
+                      <div className="inline-flex items-center gap-2 rounded-full border border-[#C69C4B]/40 bg-white/85 px-3 py-1 text-[10px] font-bold text-[#6E4D36]">
+                        <Sparkles className="h-3 w-3 text-[#C69C4B]" />
+                        <span>
+                          {isAr
+                            ? `ترتيل ديسك • صفحة ${currentPage}`
+                            : `Tarteel Desk • Page ${currentPage} • ${markingMode}`}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Quran Column (Control Bar + Auto-Fitted Mushaf + Bottom Dots) */}
+              <div
+                className={
+                  quranFullscreen
+                    ? `flex min-h-0 h-full flex-1 flex-col items-center ${
+                        studioMode === 'online' && onlineQuranAlign !== 'center'
+                          ? `${onlineQuranAlign === 'right' ? 'order-2' : 'order-1'}`
+                          : 'w-full'
+                      }`
+                    : ''
+                }
+              >
             {/* Active Click-to-Mark Mode, Zoom & Quran Full-Screen Control Bar */}
             <div
-              className={`mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[#C69C4B]/35 bg-white px-3.5 py-2 shadow-xs ${
+              style={
                 quranFullscreen
-                  ? `w-full max-w-[545px] ${onlineQuranAlign === 'center' || studioMode !== 'online' ? 'mx-auto' : ''}`
-                  : ''
+                  ? undefined
+                  : undefined
+              }
+              className={`flex items-center justify-between border border-[#C69C4B]/35 bg-white shadow-xs shrink-0 ${
+                quranFullscreen
+                  ? 'mx-auto mb-1 w-fit max-w-full flex-nowrap gap-1.5 overflow-x-auto rounded-xl px-2.5 py-1'
+                  : 'mb-2 flex-wrap gap-2 rounded-2xl px-3.5 py-2'
               }`}
             >
-              <div className="flex items-center gap-2">
-                <Highlighter className="h-4 w-4 text-[#C69C4B]" />
-                <span className="text-xs font-bold text-[#3D2716]">
-                  {quranFullscreen ? `P.${currentPage} • Keyboard & Tap Marking:` : 'Click Word to Mark:'}
+              <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
+                <Highlighter className={quranFullscreen ? 'h-3.5 w-3.5 text-[#C69C4B]' : 'h-4 w-4 text-[#C69C4B]'} />
+                <span className={quranFullscreen ? 'text-[11px] font-extrabold text-[#3D2716]' : 'text-xs font-bold text-[#3D2716]'}>
+                  {quranFullscreen ? `P.${currentPage}` : 'Click Word to Mark:'}
                 </span>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+              <div className={`flex items-center ${quranFullscreen ? 'flex-nowrap gap-1 shrink-0' : 'flex-wrap gap-2'}`}>
                 {/* Premium Zoom In / Out Control */}
-                <div className="flex items-center gap-0.5 rounded-xl border border-[#C69C4B]/40 bg-[#FAF6EE] p-0.5">
+                <div className="flex items-center gap-0.5 rounded-lg border border-[#C69C4B]/40 bg-[#FAF6EE] p-0.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => setMushafZoom((z) => Math.max(70, z - 10))}
                     disabled={mushafZoom <= 70}
                     title="Zoom Out Quran"
-                    className="flex h-7 w-7 items-center justify-center rounded-lg text-[#3D2716] transition hover:bg-white disabled:opacity-40 cursor-pointer"
+                    className={`flex items-center justify-center rounded-md text-[#3D2716] transition hover:bg-white disabled:opacity-40 cursor-pointer ${
+                      quranFullscreen ? 'h-6 w-6' : 'h-7 w-7'
+                    }`}
                   >
-                    <ZoomOut className="h-3.5 w-3.5" />
+                    <ZoomOut className="h-3 w-3" />
                   </button>
                   <button
                     type="button"
                     onClick={() => setMushafZoom(100)}
                     title="Reset Zoom to 100%"
-                    className="min-w-[42px] px-1 text-center text-[11px] font-extrabold text-[#5A3A22] hover:text-[#3D2716] cursor-pointer"
+                    className={`px-1 text-center font-extrabold text-[#5A3A22] hover:text-[#3D2716] cursor-pointer whitespace-nowrap ${
+                      quranFullscreen ? 'min-w-[34px] text-[10px]' : 'min-w-[42px] text-[11px]'
+                    }`}
                   >
                     {mushafZoom}%
                   </button>
@@ -3053,16 +3404,52 @@ export default function App({
                     onClick={() => setMushafZoom((z) => Math.min(140, z + 10))}
                     disabled={mushafZoom >= 140}
                     title="Zoom In Quran"
-                    className="flex h-7 w-7 items-center justify-center rounded-lg text-[#3D2716] transition hover:bg-white disabled:opacity-40 cursor-pointer"
+                    className={`flex items-center justify-center rounded-md text-[#3D2716] transition hover:bg-white disabled:opacity-40 cursor-pointer ${
+                      quranFullscreen ? 'h-6 w-6' : 'h-7 w-7'
+                    }`}
                   >
-                    <ZoomIn className="h-3.5 w-3.5" />
+                    <ZoomIn className="h-3 w-3" />
+                  </button>
+                </div>
+
+                {/* Mushaf Edition Switcher (Misri Text vs Tajweed PDF) */}
+                <div className="flex items-center gap-0.5 rounded-lg border border-[#C69C4B]/40 bg-[#FAF6EE] p-0.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setMushafEdition('misri')}
+                    title="Standard 15-Line Misri Mushaf"
+                    className={`rounded-md font-bold transition cursor-pointer whitespace-nowrap ${
+                      quranFullscreen ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-1 text-[11px]'
+                    } ${
+                      mushafEdition === 'misri'
+                        ? 'bg-[#4A2E1B] text-[#E5C271] shadow-2xs'
+                        : 'text-[#5A3A22] hover:bg-white'
+                    }`}
+                  >
+                    Misri
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMushafEdition('tajweed-pdf')}
+                    title="Tajweed Mushaf (Exact Color & Border)"
+                    className={`rounded-md font-bold transition cursor-pointer whitespace-nowrap ${
+                      quranFullscreen ? 'px-1.5 py-0.5 text-[10px]' : 'px-2 py-1 text-[11px]'
+                    } ${
+                      mushafEdition === 'tajweed-pdf'
+                        ? 'bg-[#4A2E1B] text-[#E5C271] shadow-2xs'
+                        : 'text-[#5A3A22] hover:bg-white'
+                    }`}
+                  >
+                    Tajweed
                   </button>
                 </div>
 
                 <button
                   type="button"
                   onClick={() => setActiveRowFocus('tanbeeh')}
-                  className={`rounded-xl px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                  className={`rounded-lg font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                    quranFullscreen ? 'px-2 py-1 text-[10px]' : 'px-3 py-1.5 text-xs'
+                  } ${
                     activeRowFocus === 'tanbeeh'
                       ? 'bg-[#4A2E1B] text-white shadow-xs'
                       : 'bg-[#FAF6EE] text-[#5A3A22] hover:bg-[#F3E9D2]'
@@ -3073,7 +3460,9 @@ export default function App({
                 <button
                   type="button"
                   onClick={() => setActiveRowFocus('talqeen')}
-                  className={`rounded-xl px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                  className={`rounded-lg font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                    quranFullscreen ? 'px-2 py-1 text-[10px]' : 'px-3 py-1.5 text-xs'
+                  } ${
                     activeRowFocus === 'talqeen'
                       ? 'bg-[#4A2E1B] text-white shadow-xs'
                       : 'bg-[#FAF6EE] text-[#5A3A22] hover:bg-[#F3E9D2]'
@@ -3084,42 +3473,42 @@ export default function App({
 
                 {/* Online Mode Shift Left / Center / Right Controls inside Quran Full Screen */}
                 {quranFullscreen && studioMode === 'online' && (
-                  <div className="flex items-center gap-0.5 rounded-xl border border-[#C69C4B]/40 bg-[#FAF6EE] p-0.5">
+                  <div className="flex items-center gap-0.5 rounded-lg border border-[#C69C4B]/40 bg-[#FAF6EE] p-0.5 shrink-0">
                     <button
                       type="button"
                       onClick={() => setOnlineQuranAlign('left')}
                       title="Shift Quran Left (Empty Right)"
-                      className={`flex h-7 w-7 items-center justify-center rounded-lg transition cursor-pointer ${
+                      className={`flex h-6 w-6 items-center justify-center rounded-md transition cursor-pointer ${
                         onlineQuranAlign === 'left'
                           ? 'bg-[#4A2E1B] text-[#E5C271]'
                           : 'text-[#3D2716] hover:bg-white'
                       }`}
                     >
-                      <PanelLeft className="h-3.5 w-3.5" />
+                      <PanelLeft className="h-3 w-3" />
                     </button>
                     <button
                       type="button"
                       onClick={() => setOnlineQuranAlign('center')}
                       title="Center Quran"
-                      className={`flex h-7 w-7 items-center justify-center rounded-lg transition cursor-pointer ${
+                      className={`flex h-6 w-6 items-center justify-center rounded-md transition cursor-pointer ${
                         onlineQuranAlign === 'center'
                           ? 'bg-[#4A2E1B] text-[#E5C271]'
                           : 'text-[#3D2716] hover:bg-white'
                       }`}
                     >
-                      <AlignCenter className="h-3.5 w-3.5" />
+                      <AlignCenter className="h-3 w-3" />
                     </button>
                     <button
                       type="button"
                       onClick={() => setOnlineQuranAlign('right')}
                       title="Shift Quran Right (Empty Left)"
-                      className={`flex h-7 w-7 items-center justify-center rounded-lg transition cursor-pointer ${
+                      className={`flex h-6 w-6 items-center justify-center rounded-md transition cursor-pointer ${
                         onlineQuranAlign === 'right'
                           ? 'bg-[#4A2E1B] text-[#E5C271]'
                           : 'text-[#3D2716] hover:bg-white'
                       }`}
                     >
-                      <PanelRight className="h-3.5 w-3.5" />
+                      <PanelRight className="h-3 w-3" />
                     </button>
                   </div>
                 )}
@@ -3137,7 +3526,9 @@ export default function App({
                     }
                   }}
                   title={quranFullscreen ? 'Exit Quran Full Screen (Esc)' : 'Open Quran Centered in Full Screen'}
-                  className={`flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-bold transition cursor-pointer ${
+                  className={`flex items-center gap-1 rounded-lg border font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
+                    quranFullscreen ? 'px-2 py-1 text-[10px]' : 'px-2.5 py-1.5 text-xs'
+                  } ${
                     quranFullscreen
                       ? 'border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100'
                       : 'border-[#C69C4B]/45 bg-[#FAF6EE] text-[#3D2716] hover:bg-[#F3E9D2]'
@@ -3160,11 +3551,43 @@ export default function App({
 
             {/* SOLID CREAM MISRI MUSHAF PAGE FRAME (SINGLE NORMAL BORDER) */}
             <div
-              style={{ '--mushaf-zoom': mushafZoom / 100 } as React.CSSProperties}
-              className={`w-full lg:max-w-[545px] overflow-hidden rounded-[14px] border-2 border-[#C69C4B] bg-[#FAF6EE] p-2.5 sm:p-3 lg:p-3.5 shadow-[0_14px_38px_-14px_rgba(61,39,22,0.16)] ${
-                quranFullscreen && studioMode === 'online' && onlineQuranAlign !== 'center'
-                  ? ''
-                  : 'mx-auto'
+              ref={mushafStageRef}
+              className={
+                quranFullscreen
+                  ? 'flex min-h-0 w-full flex-1 items-center justify-center overflow-hidden'
+                  : ''
+              }
+            >
+              <div
+                style={
+                  quranFullscreen
+                    ? {
+                        width: `${Math.round(mushafNaturalSize.w * mushafFullScale)}px`,
+                        height: `${Math.round(mushafNaturalSize.h * mushafFullScale)}px`,
+                      }
+                    : undefined
+                }
+                className={quranFullscreen ? 'relative shrink-0' : ''}
+              >
+            <div
+              ref={mushafCardRef}
+              style={
+                quranFullscreen
+                  ? ({
+                      width: '545px',
+                      transform: `scale(${mushafFullScale})`,
+                      transformOrigin: 'top left',
+                      '--mushaf-zoom': 1,
+                    } as React.CSSProperties)
+                  : ({
+                      '--mushaf-zoom': mushafZoom / 100,
+                      ...(mushafEdition === 'tajweed-pdf'
+                        ? { maxWidth: `${Math.round(545 * (mushafZoom / 100))}px` }
+                        : {}),
+                    } as React.CSSProperties)
+              }
+              className={`overflow-hidden rounded-[14px] border-2 border-[#C69C4B] bg-[#FAF6EE] p-2.5 sm:p-3 lg:p-3.5 shadow-[0_14px_38px_-14px_rgba(61,39,22,0.16)] ${
+                quranFullscreen ? 'w-[545px]' : 'w-full lg:max-w-[545px] mx-auto'
               }`}
             >
               <div
@@ -3215,7 +3638,16 @@ export default function App({
                   </div>
                 )}
 
-                {loadingPage ? (
+                {mushafEdition === 'tajweed-pdf' ? (
+                  <TajweedPdfMushaf
+                    currentPage={currentPage}
+                    mushafLines={mushafLines}
+                    markedWords={markedWords}
+                    highlightedQuestionVerseKey={highlightedQuestionVerseKey}
+                    onWordClick={handleQuranWordClick}
+                    quranFullscreen={quranFullscreen}
+                  />
+                ) : loadingPage ? (
                   <div className="flex min-h-[540px] flex-col items-center justify-center gap-3 text-[#6E4D36]">
                     <div className="h-10 w-10 animate-spin rounded-full border-4 border-[#C69C4B]/30 border-t-[#C69C4B]" />
                     <p className="text-sm font-semibold">Loading Misri Mushaf Page {currentPage}...</p>
@@ -3225,7 +3657,11 @@ export default function App({
                   <div
                     dir="rtl"
                     lang="ar"
-                    className="min-h-[340px] lg:min-h-0 bg-[#FFFEFA] px-0.5 py-0.5 sm:px-2 lg:px-1 space-y-0.5"
+                    className="min-h-[340px] lg:min-h-0 bg-[#FFFEFA] px-0.5 py-0.5 sm:px-2 lg:px-1 space-y-0.5 antialiased"
+                    style={{
+                      textRendering: 'geometricPrecision',
+                      WebkitFontSmoothing: 'antialiased',
+                    }}
                   >
                     {mushafLines.map((row, rIdx) => {
                       if (row.kind === 'surah_header') {
@@ -3268,7 +3704,11 @@ export default function App({
                       return (
                         <div
                           key={`line-${row.lineNumber}-${rIdx}`}
-                          className={`flex flex-nowrap items-center border-b border-[#EFE8D5] py-[1px] text-[clamp(11.5px,3.2vw,18px)] sm:text-[clamp(15px,2.5vw,21px)] lg:text-[calc(21px*var(--mushaf-zoom,1))] leading-[1.85] lg:leading-[1.68] text-[#1E1610] whitespace-nowrap last:border-b-0 ${
+                          className={`flex flex-nowrap items-center border-b border-[#EFE8D5] py-[1px] ${
+                            quranFullscreen
+                              ? 'text-[21px] leading-[1.68]'
+                              : 'text-[clamp(11.5px,3.2vw,18px)] sm:text-[clamp(15px,2.5vw,21px)] lg:text-[calc(21px*var(--mushaf-zoom,1))] leading-[1.85] lg:leading-[1.68]'
+                          } text-[#1E1610] whitespace-nowrap last:border-b-0 ${
                             isShortLine ? 'justify-center gap-x-2' : 'justify-between gap-x-0.5'
                           }`}
                           style={{
@@ -3490,13 +3930,17 @@ export default function App({
                 </div>
               </div>
             </div>
+              </div>
+            </div>
 
             {/* Online Mode Bottom Tanbeeh & Talqeen Dots Preview */}
             {quranFullscreen && studioMode === 'online' && (
               <div
-                className={`mt-2.5 flex w-full max-w-[545px] flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#C69C4B]/50 bg-white px-4 py-2 shadow-sm ${
-                  onlineQuranAlign === 'center' ? 'mx-auto' : ''
-                }`}
+                style={{
+                  width: `${Math.max(430, Math.round(mushafNaturalSize.w * mushafFullScale))}px`,
+                  maxWidth: '100%',
+                }}
+                className="mt-1 shrink-0 mx-auto flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#C69C4B]/50 bg-white px-3 py-1 shadow-sm"
               >
                 <div className="flex items-center gap-2">
                   <span className="text-xs font-extrabold text-[#3D2716]">
@@ -3555,6 +3999,7 @@ export default function App({
                 </div>
               </div>
             )}
+              </div>
             </div>
           </section>
           )}

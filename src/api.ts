@@ -50,7 +50,9 @@ async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> 
   const res = await fetch(path, { ...options, headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
+    const err: any = new Error(data.error || `Request failed (${res.status})`);
+    err.status = res.status;
+    throw err;
   }
   return data as T;
 }
@@ -103,7 +105,7 @@ export const api = {
       body: JSON.stringify({ resetToken, newPassword }),
     }),
 
-  me: () => apiFetch<{ teacher: TeacherUser }>('/api/auth/me'),
+  me: () => apiFetch<{ teacher: TeacherUser; token?: string }>('/api/auth/me'),
 
   getWorkspace: () => apiFetch<WorkspaceData>('/api/workspace'),
 

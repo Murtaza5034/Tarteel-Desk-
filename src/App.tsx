@@ -9,12 +9,40 @@ import SettingsModal, { StudioSettings } from './components/SettingsModal';
 import HifzDashboard from '../quran_hifz_recitation_marking_dashboard (1)';
 
 const SETTINGS_KEY = 'hifz_studio_settings_v1';
+const STUDIO_MODE_KEY = 'hifz_studio_mode_v1';
+const CACHED_SESSION_KEY = 'hifz_cached_session_v1';
+
+function readCachedSession(): { teacher: TeacherUser; workspace: WorkspaceData } | null {
+  try {
+    const raw = localStorage.getItem(CACHED_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed?.teacher?.id && parsed?.workspace) return parsed;
+  } catch {}
+  return null;
+}
+
+function writeCachedSession(teacher: TeacherUser | null, workspace: WorkspaceData | null): void {
+  try {
+    if (teacher && workspace) {
+      localStorage.setItem(CACHED_SESSION_KEY, JSON.stringify({ teacher, workspace }));
+    } else {
+      localStorage.removeItem(CACHED_SESSION_KEY);
+    }
+  } catch {}
+}
 
 export default function App() {
   const [teacher, setTeacher] = useState<TeacherUser | null>(null);
   const [workspace, setWorkspace] = useState<WorkspaceData | null>(null);
   const [booting, setBooting] = useState(true);
-  const [studioMode, setStudioMode] = useState<'normal' | 'online' | null>(null);
+  const [studioMode, setStudioMode] = useState<'normal' | 'online' | null>(() => {
+    try {
+      const saved = localStorage.getItem(STUDIO_MODE_KEY);
+      if (saved === 'normal' || saved === 'online') return saved;
+    } catch {}
+    return null;
+  });
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settings, setSettings] = useState<StudioSettings>(() => {
     try {
@@ -32,10 +60,18 @@ export default function App() {
     document.documentElement.classList.toggle('font-al-kanz', settings.language === 'ar');
   }, [settings]);
 
+  useEffect(() => {
+    try {
+      if (studioMode) localStorage.setItem(STUDIO_MODE_KEY, studioMode);
+      else localStorage.removeItem(STUDIO_MODE_KEY);
+    } catch {}
+  }, [studioMode]);
+
   const loadTeacherWorkspace = async (user: TeacherUser) => {
     const ws = await api.getWorkspace();
     setTeacher(user);
     setWorkspace(ws);
+    writeCachedSession(user, ws);
   };
 
   useEffect(() => {
@@ -45,26 +81,58 @@ export default function App() {
       return;
     }
 
+    // Immediately show cached session if available while verifying/refreshing in background
+    const cached = readCachedSession();
+    if (cached) {
+      setTeacher(cached.teacher);
+      setWorkspace(cached.workspace);
+      setBooting(false);
+    }
+
+    let cancelled = false;
     (async () => {
-      try {
-        const [{ teacher: me }, ws] = await Promise.all([api.me(), api.getWorkspace()]);
-        setTeacher(me);
-        setWorkspace(ws);
-      } catch {
-        setStoredToken(null);
-        setTeacher(null);
-        setWorkspace(null);
-      } finally {
+      const maxAttempts = 3;
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        try {
+          const [meRes, ws] = await Promise.all([api.me(), api.getWorkspace()]);
+          if (cancelled) return;
+          if (meRes.token) {
+            setStoredToken(meRes.token);
+          }
+          setTeacher(meRes.teacher);
+          setWorkspace(ws);
+          writeCachedSession(meRes.teacher, ws);
+          break;
+        } catch (err: any) {
+          if (cancelled) return;
+          // Only log out when server explicitly rejects the token with 401
+          if (err?.status === 401) {
+            setStoredToken(null);
+            writeCachedSession(null, null);
+            setTeacher(null);
+            setWorkspace(null);
+            break;
+          }
+          // Transient Render cold-start / deploy / network error -> retry briefly, keep session intact
+          if (attempt < maxAttempts) {
+            await new Promise((r) => setTimeout(r, 1500));
+          }
+        }
+      }
+      if (!cancelled) {
         setBooting(false);
       }
     })();
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const handleAuthenticated = async (user: TeacherUser) => {
     setBooting(true);
     try {
       await loadTeacherWorkspace(user);
-      setStudioMode(null);
     } finally {
       setBooting(false);
     }
@@ -72,6 +140,7 @@ export default function App() {
 
   const handleLogout = () => {
     setStoredToken(null);
+    writeCachedSession(null, null);
     setTeacher(null);
     setWorkspace(null);
     setStudioMode(null);

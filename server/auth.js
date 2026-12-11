@@ -21,7 +21,7 @@ function getOrCreateSecret() {
 }
 
 const JWT_SECRET = getOrCreateSecret();
-const TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+const TOKEN_TTL_MS = 365 * 24 * 60 * 60 * 1000; // 365 days persistent session
 
 export function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -114,10 +114,46 @@ export async function requireAuth(req, res, next) {
       return res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
     }
 
-    const teacher = await db.get(
+    let teacher = await db.get(
       'SELECT id, full_name, academy_name, email, phone, created_at, last_login_at FROM teachers WHERE id = ?',
       [decoded.sub]
     );
+
+    // If Render's ephemeral SQLite reset on deploy while the HMAC-verified JWT is still valid,
+    // automatically rehydrate the teacher record + workspace instead of logging the teacher out.
+    if (!teacher && decoded.email) {
+      const normalizedEmail = String(decoded.email).trim().toLowerCase();
+      teacher = await db.get(
+        'SELECT id, full_name, academy_name, email, phone, created_at, last_login_at FROM teachers WHERE LOWER(email) = LOWER(?)',
+        [normalizedEmail]
+      );
+
+      if (!teacher) {
+        const now = new Date().toISOString();
+        const fallbackHash = hashPassword(crypto.randomBytes(24).toString('hex'));
+        const safeName = String(decoded.fullName || normalizedEmail.split('@')[0] || 'Teacher').trim();
+        const safeAcademy = String(decoded.academyName || '').trim();
+        const safePhone = String(decoded.phone || '').trim();
+
+        await db.transaction(async (tx) => {
+          await tx.run(
+            `INSERT INTO teachers (id, full_name, academy_name, email, phone, password_hash, created_at, last_login_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            [decoded.sub, safeName, safeAcademy, normalizedEmail, safePhone, fallbackHash, now, now]
+          );
+          await tx.run(
+            `INSERT INTO teacher_workspace (teacher_id, student_list_json, draft_state_json, updated_at)
+             VALUES (?, ?, ?, ?)`,
+            [decoded.sub, '[]', '{}', now]
+          );
+        });
+
+        teacher = await db.get(
+          'SELECT id, full_name, academy_name, email, phone, created_at, last_login_at FROM teachers WHERE id = ?',
+          [decoded.sub]
+        );
+      }
+    }
 
     if (!teacher) {
       return res.status(401).json({ error: 'Teacher account not found.' });

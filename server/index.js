@@ -195,7 +195,13 @@ app.post('/api/auth/register', async (req, res) => {
       [id]
     );
 
-    const token = signToken({ sub: id, email });
+    const token = signToken({
+      sub: id,
+      email,
+      fullName: teacher.full_name,
+      academyName: teacher.academy_name || '',
+      phone: teacher.phone || '',
+    });
     res.status(201).json({ token, teacher: formatTeacher(teacher) });
   } catch (err) {
     console.error('Register error:', err);
@@ -226,7 +232,13 @@ app.post('/api/auth/login', async (req, res) => {
     const now = new Date().toISOString();
     await db.run('UPDATE teachers SET last_login_at = ? WHERE id = ?', [now, teacher.id]);
 
-    const token = signToken({ sub: teacher.id, email: teacher.email });
+    const token = signToken({
+      sub: teacher.id,
+      email: teacher.email,
+      fullName: teacher.full_name,
+      academyName: teacher.academy_name || '',
+      phone: teacher.phone || '',
+    });
     res.json({
       token,
       teacher: formatTeacher({ ...teacher, last_login_at: now }),
@@ -237,9 +249,16 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
-// Get current authenticated teacher
+// Get current authenticated teacher (sliding token refresh)
 app.get('/api/auth/me', requireAuth, (req, res) => {
-  res.json({ teacher: formatTeacher(req.teacher) });
+  const refreshedToken = signToken({
+    sub: req.teacher.id,
+    email: req.teacher.email,
+    fullName: req.teacher.full_name,
+    academyName: req.teacher.academy_name || '',
+    phone: req.teacher.phone || '',
+  });
+  res.json({ token: refreshedToken, teacher: formatTeacher(req.teacher) });
 });
 
 // Update teacher's recovery phone number

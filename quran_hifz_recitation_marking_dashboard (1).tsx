@@ -368,15 +368,21 @@ export default function App({
   const [newStudentInput, setNewStudentInput] = useState('');
   const [showAddStudentBox, setShowAddStudentBox] = useState(false);
 
+const getTodayLocalDateStr = (): string => {
+  const d = new Date();
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
   // Active Student & Session Header State
   const [studentName, setStudentName] = useState<string>(
     draft.studentName ||
       (Array.isArray(initialWorkspace?.studentList) && initialWorkspace.studentList[0]) ||
       ''
   );
-  const [sessionDate, setSessionDate] = useState<string>(
-    draft.sessionDate || new Date().toISOString().slice(0, 10)
-  );
+  const [sessionDate, setSessionDate] = useState<string>(() => getTodayLocalDateStr());
   const [markingMode, setMarkingMode] = useState<string>(draft.markingMode || 'Tasmee'); // Murajah | Tasmee | Juz Hali | Jadeed
   const [selectedJuz, setSelectedJuz] = useState<number>(draft.selectedJuz || 1);
   const [selectedSurah, setSelectedSurah] = useState<number>(draft.selectedSurah || 1);
@@ -416,6 +422,8 @@ export default function App({
   const [classTimerRunning, setClassTimerRunning] = useState<boolean>(false);
   const mushafStageRef = useRef<HTMLDivElement | null>(null);
   const mushafCardRef = useRef<HTMLDivElement | null>(null);
+  const fullscreenStageRowRef = useRef<HTMLDivElement | null>(null);
+  const pipFrameRef = useRef<HTMLDivElement | null>(null);
   const [mushafStageSize, setMushafStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [mushafNaturalSize, setMushafNaturalSize] = useState<{ w: number; h: number }>({ w: 545, h: 700 });
   const [pageTurnDir, setPageTurnDir] = useState<'next' | 'prev'>('next');
@@ -635,8 +643,14 @@ export default function App({
     const measure = () => {
       const stage = mushafStageRef.current;
       const card = mushafCardRef.current;
+      const row = fullscreenStageRowRef.current;
       if (stage) {
-        setMushafStageSize({ w: stage.clientWidth, h: stage.clientHeight });
+        let availW = stage.clientWidth;
+        if (studioMode === 'online' && onlineQuranAlign !== 'center' && row) {
+          const gapPx = window.innerWidth >= 1024 ? 24 : 16;
+          availW = Math.max(280, Math.floor((row.clientWidth - gapPx) / 2));
+        }
+        setMushafStageSize({ w: availW, h: stage.clientHeight });
       }
       if (card) {
         const w = card.offsetWidth || 545;
@@ -649,6 +663,7 @@ export default function App({
     if (ro) {
       if (mushafStageRef.current) ro.observe(mushafStageRef.current);
       if (mushafCardRef.current) ro.observe(mushafCardRef.current);
+      if (fullscreenStageRowRef.current) ro.observe(fullscreenStageRowRef.current);
     }
     window.addEventListener('resize', measure);
     return () => {
@@ -1380,7 +1395,6 @@ export default function App({
 
       const nextWs = nextStudent ? baseMap[nextStudent] : null;
       if (nextWs) {
-        if (nextWs.sessionDate) setSessionDate(nextWs.sessionDate);
         if (nextWs.markingMode) setMarkingMode(nextWs.markingMode);
         if (nextWs.selectedJuz) setSelectedJuz(nextWs.selectedJuz);
         if (nextWs.selectedSurah) setSelectedSurah(nextWs.selectedSurah);
@@ -1630,13 +1644,19 @@ export default function App({
       }
     >();
 
+    const exportDisplayDate = formatDisplayDate(sessionDate);
+
     for (const m of mistakeLogs) {
-      const key = `${m.surahAyat}__${m.page}`;
+      const normalizedAyat = String(m.surahAyat || '')
+        .trim()
+        .toLowerCase()
+        .replace(/\s+/g, ' ');
+      const key = `${normalizedAyat}__${m.page}`;
       const existing = map.get(key);
       if (!existing) {
         map.set(key, {
           id: m.id,
-          date: m.date,
+          date: exportDisplayDate,
           modeJuz: m.modeJuz,
           surahAyat: m.surahAyat,
           page: m.page,
@@ -1665,7 +1685,7 @@ export default function App({
       type: g.types.join(', '),
       ahkaam: g.ahkaam,
     }));
-  }, [mistakeLogs]);
+  }, [mistakeLogs, sessionDate]);
 
   // Build High-Resolution PNG Canvas & Blob/File (Shared by Download PNG & WhatsApp Share)
   const generateReportPngData = async (): Promise<{
@@ -3236,133 +3256,8 @@ export default function App({
               );
             })()}
 
-            <div
-              className={
-                quranFullscreen
-                  ? 'mx-auto flex min-h-0 w-full max-w-[1520px] flex-1 items-stretch justify-center gap-4 lg:gap-6'
-                  : ''
-              }
-            >
-              {/* Fatemi Design PiP Video Call Stage Frame (Compact side container when Online Mode is Left/Right) */}
-              {quranFullscreen && studioMode === 'online' && onlineQuranAlign !== 'center' && (
-                <div
-                  className={`hidden md:flex w-[28%] lg:w-[26%] max-w-[360px] shrink-0 items-center justify-center p-1 ${
-                    onlineQuranAlign === 'right' ? 'order-1' : 'order-2'
-                  }`}
-                >
-                  <div className="relative flex h-full w-full max-w-[700px] max-h-[820px] flex-col justify-between overflow-hidden rounded-[28px] border-2 border-[#C69C4B] bg-gradient-to-b from-[#FFFDF7] via-[#FAF6EE] to-[#F4EBD4]/70 p-4 sm:p-5 shadow-[0_18px_45px_-16px_rgba(61,39,22,0.24)]">
-                    {/* Inner Fatemi Double Border */}
-                    <div className="pointer-events-none absolute inset-2.5 rounded-[20px] border border-[#C69C4B]/45" />
-                    <div className="pointer-events-none absolute inset-3.5 rounded-[16px] border border-[#C69C4B]/20" />
-
-                    {/* Four Fatemi 8-Pointed Geometric Star Corner Medallions */}
-                    {(['top-3 left-3', 'top-3 right-3', 'bottom-3 left-3', 'bottom-3 right-3'] as const).map(
-                      (pos, idx) => (
-                        <svg
-                          key={idx}
-                          viewBox="0 0 36 36"
-                          className={`pointer-events-none absolute ${pos} h-7 w-7 text-[#C69C4B]/80`}
-                          fill="none"
-                        >
-                          <polygon
-                            points="18,2 22,14 34,18 22,22 18,34 14,22 2,18 14,14"
-                            stroke="currentColor"
-                            strokeWidth="1.4"
-                            fill="#FAF6EE"
-                          />
-                          <rect
-                            x="11"
-                            y="11"
-                            width="14"
-                            height="14"
-                            transform="rotate(45 18 18)"
-                            stroke="currentColor"
-                            strokeWidth="1.2"
-                          />
-                          <circle cx="18" cy="18" r="2.5" fill="currentColor" />
-                        </svg>
-                      )
-                    )}
-
-                    {/* Top Fatemi Arch Crest */}
-                    <div className="relative z-10 flex flex-col items-center pt-1">
-                      <svg viewBox="0 0 220 26" className="h-5 w-48 text-[#C69C4B]" fill="none">
-                        <path
-                          d="M4 22 C45 22, 78 6, 110 2 C142 6, 175 22, 216 22"
-                          stroke="currentColor"
-                          strokeWidth="1.8"
-                        />
-                        <path
-                          d="M28 22 C60 22, 85 11, 110 7 C135 11, 160 22, 192 22"
-                          stroke="currentColor"
-                          strokeWidth="1"
-                          opacity="0.6"
-                        />
-                        <circle cx="110" cy="4" r="2.5" fill="currentColor" />
-                      </svg>
-                      <div className="mt-1 inline-flex items-center gap-2 rounded-full border border-[#C69C4B]/55 bg-white/90 px-3.5 py-1 shadow-xs">
-                        <Video className="h-3.5 w-3.5 text-[#8C6422]" />
-                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#3D2716]">
-                          {isAr ? 'إطار الاتصال المرئي (PiP)' : 'Live Class • PiP Video Frame'}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Center Uncluttered PiP Target Stage */}
-                    <div className="relative z-10 my-3 flex flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-[#C69C4B]/45 bg-white/55 p-6 text-center">
-                      <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl border border-[#C69C4B]/40 bg-[#FAF6EE] text-[#8C6422] shadow-xs">
-                        <Video className="h-7 w-7 opacity-80" />
-                      </div>
-                      <p className="text-sm font-extrabold text-[#3D2716]">
-                        {isAr ? 'ضع نافذة الفيديو العائمة (PiP) هنا' : 'Place PiP Video Call Window Here'}
-                      </p>
-                      <p className="mt-1 max-w-xs text-[11px] font-medium text-[#6E4D36]">
-                        {isAr
-                          ? 'اسحب نافذة الفيديو المصغرة من زووم أو ميت أو واتساب داخل هذا الإطار الفاطمي'
-                          : 'Drag your Zoom, Google Meet, or WhatsApp Picture-in-Picture window inside this Fatemi frame'}
-                      </p>
-                      {studentName && (
-                        <div className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-[#C69C4B]/40 bg-[#FAF6EE] px-3 py-1 text-xs font-bold text-[#4A2E1B]">
-                          <User className="h-3.5 w-3.5 text-[#C69C4B]" />
-                          <span>{studentName}</span>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Bottom Fatemi Studio Footer */}
-                    <div className="relative z-10 flex items-center justify-center pb-0.5">
-                      <div className="inline-flex items-center gap-2 rounded-full border border-[#C69C4B]/40 bg-white/85 px-3 py-1 text-[10px] font-bold text-[#6E4D36]">
-                        <Sparkles className="h-3 w-3 text-[#C69C4B]" />
-                        <span>
-                          {isAr
-                            ? `ترتيل ديسك • صفحة ${currentPage}`
-                            : `Tarteel Desk • Page ${currentPage} • ${markingMode}`}
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {/* Quran Column (Control Bar + Auto-Fitted Mushaf + Bottom Dots) */}
-              <div
-                className={
-                  quranFullscreen
-                    ? `flex min-h-0 h-full flex-1 flex-col items-center ${
-                        studioMode === 'online' && onlineQuranAlign !== 'center'
-                          ? `${onlineQuranAlign === 'right' ? 'order-2' : 'order-1'}`
-                          : 'w-full'
-                      }`
-                    : ''
-                }
-              >
             {/* Active Click-to-Mark Mode, Zoom & Quran Full-Screen Control Bar */}
             <div
-              style={
-                quranFullscreen
-                  ? undefined
-                  : undefined
-              }
               className={`flex items-center justify-between border border-[#C69C4B]/35 bg-white shadow-xs shrink-0 ${
                 quranFullscreen
                   ? 'mx-auto mb-1 w-fit max-w-full flex-nowrap gap-1.5 overflow-x-auto rounded-xl px-2.5 py-1'
@@ -3549,6 +3444,124 @@ export default function App({
               </div>
             </div>
 
+            <div
+              ref={fullscreenStageRowRef}
+              className={
+                quranFullscreen
+                  ? 'mx-auto flex min-h-0 w-full max-w-[1600px] flex-1 items-center justify-center gap-4 lg:gap-6'
+                  : ''
+              }
+            >
+              {/* Fatemi Design PiP Video Call Stage Frame (Exact same dimensions as the Quran Mushaf frame) */}
+              {quranFullscreen && studioMode === 'online' && onlineQuranAlign !== 'center' && (
+                <div
+                  ref={pipFrameRef}
+                  style={{
+                    width: `${Math.round(mushafNaturalSize.w * mushafFullScale)}px`,
+                    height: `${Math.round(mushafNaturalSize.h * mushafFullScale)}px`,
+                  }}
+                  className={`hidden md:flex shrink-0 items-center justify-center ${
+                    onlineQuranAlign === 'right' ? 'order-1' : 'order-2'
+                  }`}
+                >
+                  <div className="relative flex h-full w-full flex-col justify-between overflow-hidden rounded-[14px] border-2 border-[#C69C4B] bg-gradient-to-b from-[#FFFDF7] via-[#FAF6EE] to-[#F4EBD4]/80 p-3.5 sm:p-4 shadow-[0_14px_38px_-14px_rgba(61,39,22,0.16)]">
+                    {/* Inner Fatemi Double Border */}
+                    <div className="pointer-events-none absolute inset-2.5 rounded-[20px] border border-[#C69C4B]/45" />
+                    <div className="pointer-events-none absolute inset-3.5 rounded-[16px] border border-[#C69C4B]/20" />
+
+                    {/* Top Fatemi Arch Crest */}
+                    <div className="relative z-10 flex shrink-0 flex-col items-center pt-0.5">
+                      <svg viewBox="0 0 220 26" className="h-5 w-48 text-[#C69C4B]" fill="none">
+                        <path
+                          d="M4 22 C45 22, 78 6, 110 2 C142 6, 175 22, 216 22"
+                          stroke="currentColor"
+                          strokeWidth="1.8"
+                        />
+                        <path
+                          d="M28 22 C60 22, 85 11, 110 7 C135 11, 160 22, 192 22"
+                          stroke="currentColor"
+                          strokeWidth="1"
+                          opacity="0.6"
+                        />
+                        <circle cx="110" cy="4" r="2.5" fill="currentColor" />
+                      </svg>
+                      <div className="mt-1 inline-flex items-center gap-2 rounded-full border border-[#C69C4B]/55 bg-white/95 px-3.5 py-1 shadow-xs">
+                        <Video className="h-3.5 w-3.5 text-[#8C6422]" />
+                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#3D2716]">
+                          {isAr ? 'إطار الاتصال المرئي (PiP)' : 'Live Class • PiP Video Frame'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Center Uncluttered Video Call PiP Target Stage */}
+                    <div className="relative z-10 my-3 flex min-h-0 flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-[#C69C4B]/50 bg-white/60 p-5 text-center shadow-inner">
+                      {/* Subtle Video Call Viewfinder Corner Brackets */}
+                      <span className="pointer-events-none absolute left-3 top-3 h-4 w-4 rounded-tl-md border-l-2 border-t-2 border-[#C69C4B]/65" />
+                      <span className="pointer-events-none absolute right-3 top-3 h-4 w-4 rounded-tr-md border-r-2 border-t-2 border-[#C69C4B]/65" />
+                      <span className="pointer-events-none absolute bottom-3 left-3 h-4 w-4 rounded-bl-md border-b-2 border-l-2 border-[#C69C4B]/65" />
+                      <span className="pointer-events-none absolute bottom-3 right-3 h-4 w-4 rounded-br-md border-b-2 border-r-2 border-[#C69C4B]/65" />
+
+                      <div className="mb-3 flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-[#C69C4B]/40 bg-[#FAF6EE] text-[#8C6422] shadow-xs">
+                        <Video className="h-7 w-7 opacity-85" />
+                      </div>
+                      <p className="text-sm sm:text-base font-extrabold text-[#3D2716]">
+                        {isAr ? 'ضع نافذة الفيديو العائمة (PiP) هنا' : 'Place PiP Video Call Window Here'}
+                      </p>
+                      <p className="mt-1.5 max-w-sm text-xs font-medium leading-relaxed text-[#6E4D36]">
+                        {isAr
+                          ? 'اسحب نافذة الفيديو المصغرة من زووم أو ميت أو واتساب داخل هذا الإطار الفاطمي'
+                          : 'Drag your Zoom, Google Meet, or WhatsApp Picture-in-Picture window inside this Fatemi frame'}
+                      </p>
+                    </div>
+
+                    {/* Bottom Fatemi Studio Footer — Selected Student Name */}
+                    <div className="relative z-10 shrink-0 pt-0.5">
+                      <div className="flex items-center justify-between gap-2.5 rounded-2xl border border-[#C69C4B]/55 bg-white/95 px-3.5 py-2 shadow-xs">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#C69C4B]/40 bg-[#FAF6EE] text-[#8C6422]">
+                            <User className="h-4 w-4" />
+                          </div>
+                          <div className="min-w-0 text-left">
+                            <div className="text-[9px] font-bold uppercase tracking-wider text-[#8C6422]">
+                              {isAr ? 'الطالب المختار' : 'Selected Student'}
+                            </div>
+                            <div className="truncate text-sm font-extrabold text-[#3D2716]">
+                              {studentName || (isAr ? 'اختر طالباً' : 'No Student Selected')}
+                            </div>
+                          </div>
+                        </div>
+                        <span
+                          className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-wider ${
+                            classTimerRunning
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : 'bg-[#FAF6EE] text-[#8C6422] border border-[#C69C4B]/40'
+                          }`}
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              classTimerRunning ? 'bg-emerald-500 animate-pulse' : 'bg-[#C69C4B]'
+                            }`}
+                          />
+                          {classTimerRunning ? (isAr ? 'مباشر' : 'Live') : isAr ? 'جاهز' : 'Ready'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Quran Column (Auto-Fitted Mushaf) */}
+              <div
+                className={
+                  quranFullscreen
+                    ? `flex min-h-0 h-full flex-col items-center justify-center ${
+                        studioMode === 'online' && onlineQuranAlign !== 'center'
+                          ? `w-fit max-w-full shrink-0 ${onlineQuranAlign === 'right' ? 'order-2' : 'order-1'}`
+                          : 'w-full flex-1'
+                      }`
+                    : ''
+                }
+              >
             {/* SOLID CREAM MISRI MUSHAF PAGE FRAME (SINGLE NORMAL BORDER) */}
             <div
               ref={mushafStageRef}
@@ -3873,6 +3886,8 @@ export default function App({
 
                 </div>
 
+                {!quranFullscreen && (
+                  <>
                 {/* Bottom Tajweed Legend Plaque inside Cream Border (Exact Printed Misri Footer) */}
                 <div
                   dir="rtl"
@@ -3928,6 +3943,8 @@ export default function App({
                     <ChevronRight className="h-3.5 w-3.5" />
                   </button>
                 </div>
+                  </>
+                )}
               </div>
             </div>
               </div>
@@ -4947,6 +4964,19 @@ export default function App({
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
+                <label className="flex items-center gap-1.5 rounded-xl border border-[#C69C4B]/50 bg-white px-2.5 py-1.5 text-xs font-bold text-[#3D2716] shadow-2xs">
+                  <Calendar className="h-3.5 w-3.5 text-[#8C6422]" />
+                  <input
+                    type="date"
+                    value={sessionDate}
+                    onChange={(e) => {
+                      if (e.target.value) setSessionDate(e.target.value);
+                    }}
+                    className="bg-transparent text-xs font-bold text-[#3D2716] outline-none cursor-pointer"
+                    title="Change Export Date"
+                  />
+                </label>
+
                 <button
                   type="button"
                   disabled={exportingPng}

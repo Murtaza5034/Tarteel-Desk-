@@ -45,7 +45,9 @@ import {
   Play,
   Pause,
   MapPin,
-  Video
+  Video,
+  Move,
+  PictureInPicture2
 } from 'lucide-react';
 import { api, TeacherUser, WorkspaceData } from './src/api';
 import TarteelDeskLogo from './src/components/TarteelDeskLogo';
@@ -424,6 +426,13 @@ const getTodayLocalDateStr = (): string => {
   const mushafCardRef = useRef<HTMLDivElement | null>(null);
   const fullscreenStageRowRef = useRef<HTMLDivElement | null>(null);
   const pipFrameRef = useRef<HTMLDivElement | null>(null);
+  const [pipStream, setPipStream] = useState<MediaStream | null>(null);
+  const [pipFitMode, setPipFitMode] = useState<'contain' | 'cover'>('contain');
+  const [pipFloating, setPipFloating] = useState<boolean>(false);
+  const [pipFloatPos, setPipFloatPos] = useState<{ x: number; y: number }>({ x: 24, y: 84 });
+  const pipVideoRef = useRef<HTMLVideoElement | null>(null);
+  const pipFloatVideoRef = useRef<HTMLVideoElement | null>(null);
+  const pipDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
   const [mushafStageSize, setMushafStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [mushafNaturalSize, setMushafNaturalSize] = useState<{ w: number; h: number }>({ w: 545, h: 700 });
   const [pageTurnDir, setPageTurnDir] = useState<'next' | 'prev'>('next');
@@ -696,6 +705,115 @@ const getTodayLocalDateStr = (): string => {
       showToast('Fullscreen mode is not supported by this browser');
     }
   };
+
+  const startPipCapture = async () => {
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      showToast(
+        language === 'ar'
+          ? 'متصفحك لا يدعم التقاط نافذة الفيديو'
+          : 'Screen/window capture is not supported in this browser'
+      );
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: false,
+      });
+      if (pipStream) {
+        pipStream.getTracks().forEach((t) => t.stop());
+      }
+      const videoTrack = stream.getVideoTracks()[0];
+      if (videoTrack) {
+        videoTrack.onended = () => {
+          setPipStream(null);
+          setPipFloating(false);
+        };
+      }
+      setPipStream(stream);
+      setPipFloating(false);
+    } catch (err: any) {
+      if (err?.name !== 'AbortError' && err?.name !== 'NotAllowedError') {
+        showToast(
+          language === 'ar'
+            ? 'تعذر التقاط نافذة المكالمة'
+            : 'Could not capture video call window'
+        );
+      }
+    }
+  };
+
+  const stopPipCapture = () => {
+    if (document.pictureInPictureElement) {
+      document.exitPictureInPicture().catch(() => {});
+    }
+    if (pipStream) {
+      pipStream.getTracks().forEach((t) => t.stop());
+    }
+    setPipStream(null);
+    setPipFloating(false);
+  };
+
+  const toggleNativePip = async () => {
+    const vid = pipFloating ? pipFloatVideoRef.current : pipVideoRef.current;
+    if (!vid || !document.pictureInPictureEnabled) {
+      setPipFloating((prev) => !prev);
+      return;
+    }
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+      } else {
+        await vid.requestPictureInPicture();
+      }
+    } catch {
+      setPipFloating((prev) => !prev);
+    }
+  };
+
+  useEffect(() => {
+    const target = pipFloating ? pipFloatVideoRef.current : pipVideoRef.current;
+    if (target) {
+      if (target.srcObject !== pipStream) {
+        target.srcObject = pipStream;
+      }
+      if (pipStream) {
+        target.play().catch(() => {});
+      }
+    }
+  }, [pipStream, quranFullscreen, onlineQuranAlign, pipFloating]);
+
+  useEffect(() => {
+    return () => {
+      if (pipStream) {
+        pipStream.getTracks().forEach((t) => t.stop());
+      }
+    };
+  }, [pipStream]);
+
+  useEffect(() => {
+    if (!pipFloating) return;
+    const onMove = (e: PointerEvent) => {
+      if (!pipDragRef.current) return;
+      const dx = e.clientX - pipDragRef.current.startX;
+      const dy = e.clientY - pipDragRef.current.startY;
+      const maxX = Math.max(12, window.innerWidth - 340);
+      const maxY = Math.max(12, window.innerHeight - 220);
+      setPipFloatPos({
+        x: Math.min(maxX, Math.max(12, pipDragRef.current.origX + dx)),
+        y: Math.min(maxY, Math.max(12, pipDragRef.current.origY + dy)),
+      });
+    };
+    const onUp = () => {
+      pipDragRef.current = null;
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, [pipFloating]);
 
   // Fetch Authentic 15-Line Misri Mushaf Page (1–604)
   useEffect(() => {
@@ -3469,7 +3587,7 @@ const getTodayLocalDateStr = (): string => {
                     <div className="pointer-events-none absolute inset-2.5 rounded-[20px] border border-[#C69C4B]/45" />
                     <div className="pointer-events-none absolute inset-3.5 rounded-[16px] border border-[#C69C4B]/20" />
 
-                    {/* Top Fatemi Arch Crest */}
+                    {/* Top Fatemi Arch Crest + Smart PiP Controls */}
                     <div className="relative z-10 flex shrink-0 flex-col items-center pt-0.5">
                       <svg viewBox="0 0 220 26" className="h-5 w-48 text-[#C69C4B]" fill="none">
                         <path
@@ -3485,33 +3603,133 @@ const getTodayLocalDateStr = (): string => {
                         />
                         <circle cx="110" cy="4" r="2.5" fill="currentColor" />
                       </svg>
-                      <div className="mt-1 inline-flex items-center gap-2 rounded-full border border-[#C69C4B]/55 bg-white/95 px-3.5 py-1 shadow-xs">
-                        <Video className="h-3.5 w-3.5 text-[#8C6422]" />
-                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#3D2716]">
-                          {isAr ? 'إطار الاتصال المرئي (PiP)' : 'Live Class • PiP Video Frame'}
-                        </span>
+                      <div className="mt-1 flex w-full flex-wrap items-center justify-between gap-1.5">
+                        <div className="inline-flex items-center gap-1.5 rounded-full border border-[#C69C4B]/55 bg-white/95 px-3 py-1 shadow-xs">
+                          <Video className="h-3.5 w-3.5 text-[#8C6422]" />
+                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#3D2716]">
+                            {isAr ? 'إطار الاتصال المرئي (PiP)' : 'Live Class • PiP Frame'}
+                          </span>
+                        </div>
+                        {pipStream && (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setPipFitMode((m) => (m === 'contain' ? 'cover' : 'contain'))}
+                              title={pipFitMode === 'contain' ? 'Fill Frame' : 'Fit Whole Video'}
+                              className="rounded-lg border border-[#C69C4B]/45 bg-white/95 px-2 py-1 text-[10px] font-bold text-[#3D2716] transition hover:bg-[#FAF6EE] cursor-pointer"
+                            >
+                              {pipFitMode === 'contain' ? (isAr ? 'ملء' : 'Fill') : isAr ? 'احتواء' : 'Fit'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPipFloating((f) => !f)}
+                              title={
+                                pipFloating
+                                  ? isAr
+                                    ? 'إرجاع الفيديو داخل الإطار'
+                                    : 'Dock Video Back Inside Frame'
+                                  : isAr
+                                  ? 'فك الفيديو وتحريكه بحرية على الشاشة'
+                                  : 'Restore & Move PiP Video Anywhere on Screen'
+                              }
+                              className="flex h-6 w-6 items-center justify-center rounded-lg border border-[#C69C4B]/45 bg-white/95 text-[#3D2716] transition hover:bg-[#FAF6EE] cursor-pointer"
+                            >
+                              {pipFloating ? <Minimize2 className="h-3 w-3" /> : <Move className="h-3 w-3" />}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={toggleNativePip}
+                              title={isAr ? 'نافذة عائمة فوق كل التطبيقات' : 'Pop Out OS Picture-in-Picture'}
+                              className="flex h-6 w-6 items-center justify-center rounded-lg border border-[#C69C4B]/45 bg-white/95 text-[#3D2716] transition hover:bg-[#FAF6EE] cursor-pointer"
+                            >
+                              <PictureInPicture2 className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={startPipCapture}
+                              title={isAr ? 'تغيير نافذة المكالمة' : 'Switch Video Call Window'}
+                              className="flex h-6 w-6 items-center justify-center rounded-lg border border-[#C69C4B]/45 bg-white/95 text-[#3D2716] transition hover:bg-[#FAF6EE] cursor-pointer"
+                            >
+                              <RefreshCw className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={stopPipCapture}
+                              title={isAr ? 'إيقاف البث' : 'Disconnect Video'}
+                              className="flex h-6 w-6 items-center justify-center rounded-lg border border-rose-200 bg-rose-50 text-rose-700 transition hover:bg-rose-100 cursor-pointer"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </div>
+                        )}
                       </div>
                     </div>
 
-                    {/* Center Uncluttered Video Call PiP Target Stage */}
-                    <div className="relative z-10 my-3 flex min-h-0 flex-1 flex-col items-center justify-center rounded-2xl border border-dashed border-[#C69C4B]/50 bg-white/60 p-5 text-center shadow-inner">
-                      {/* Subtle Video Call Viewfinder Corner Brackets */}
-                      <span className="pointer-events-none absolute left-3 top-3 h-4 w-4 rounded-tl-md border-l-2 border-t-2 border-[#C69C4B]/65" />
-                      <span className="pointer-events-none absolute right-3 top-3 h-4 w-4 rounded-tr-md border-r-2 border-t-2 border-[#C69C4B]/65" />
-                      <span className="pointer-events-none absolute bottom-3 left-3 h-4 w-4 rounded-bl-md border-b-2 border-l-2 border-[#C69C4B]/65" />
-                      <span className="pointer-events-none absolute bottom-3 right-3 h-4 w-4 rounded-br-md border-b-2 border-r-2 border-[#C69C4B]/65" />
+                    {/* Center Video Call PiP Stage */}
+                    <div className="relative z-10 my-2.5 flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden rounded-2xl border border-dashed border-[#C69C4B]/50 bg-white/60 text-center shadow-inner">
+                      {pipStream && !pipFloating ? (
+                        <video
+                          ref={pipVideoRef}
+                          autoPlay
+                          playsInline
+                          muted
+                          className={`h-full w-full bg-[#1C120B] ${
+                            pipFitMode === 'cover' ? 'object-cover' : 'object-contain'
+                          }`}
+                        />
+                      ) : pipStream && pipFloating ? (
+                        <div className="flex flex-col items-center justify-center p-5">
+                          <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-[#C69C4B]/40 bg-[#FAF6EE] text-[#8C6422] shadow-xs">
+                            <Move className="h-6 w-6" />
+                          </div>
+                          <p className="text-sm font-extrabold text-[#3D2716]">
+                            {isAr ? 'الفيديو في نافذة عائمة متحركة' : 'Video Restored as Movable PiP'}
+                          </p>
+                          <p className="mt-1 max-w-xs text-[11px] font-medium text-[#6E4D36]">
+                            {isAr
+                              ? 'يمكنك سحب النافذة لأي مكان على الشاشة أو إرجاعها داخل الإطار'
+                              : 'Drag the floating call window anywhere on screen, or dock it back here'}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setPipFloating(false)}
+                            className="mt-3 inline-flex items-center gap-1.5 rounded-xl bg-[#4A2E1B] px-3.5 py-1.5 text-xs font-bold text-[#E5C271] shadow-xs transition hover:bg-[#3D2716] cursor-pointer"
+                          >
+                            <Minimize2 className="h-3.5 w-3.5" />
+                            {isAr ? 'إرجاع داخل الإطار' : 'Dock Back Inside Frame'}
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="relative flex h-full w-full flex-col items-center justify-center p-5">
+                          {/* Subtle Video Call Viewfinder Corner Brackets */}
+                          <span className="pointer-events-none absolute left-3 top-3 h-4 w-4 rounded-tl-md border-l-2 border-t-2 border-[#C69C4B]/65" />
+                          <span className="pointer-events-none absolute right-3 top-3 h-4 w-4 rounded-tr-md border-r-2 border-t-2 border-[#C69C4B]/65" />
+                          <span className="pointer-events-none absolute bottom-3 left-3 h-4 w-4 rounded-bl-md border-b-2 border-l-2 border-[#C69C4B]/65" />
+                          <span className="pointer-events-none absolute bottom-3 right-3 h-4 w-4 rounded-br-md border-b-2 border-r-2 border-[#C69C4B]/65" />
 
-                      <div className="mb-3 flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-[#C69C4B]/40 bg-[#FAF6EE] text-[#8C6422] shadow-xs">
-                        <Video className="h-7 w-7 opacity-85" />
-                      </div>
-                      <p className="text-sm sm:text-base font-extrabold text-[#3D2716]">
-                        {isAr ? 'ضع نافذة الفيديو العائمة (PiP) هنا' : 'Place PiP Video Call Window Here'}
-                      </p>
-                      <p className="mt-1.5 max-w-sm text-xs font-medium leading-relaxed text-[#6E4D36]">
-                        {isAr
-                          ? 'اسحب نافذة الفيديو المصغرة من زووم أو ميت أو واتساب داخل هذا الإطار الفاطمي'
-                          : 'Drag your Zoom, Google Meet, or WhatsApp Picture-in-Picture window inside this Fatemi frame'}
-                      </p>
+                          <div className="mb-3 flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-[#C69C4B]/40 bg-[#FAF6EE] text-[#8C6422] shadow-xs">
+                            <Video className="h-7 w-7 opacity-85" />
+                          </div>
+                          <p className="text-sm sm:text-base font-extrabold text-[#3D2716]">
+                            {isAr ? 'ضع أو اربط نافذة الاتصال المرئي هنا' : 'Connect or Place Call Window Here'}
+                          </p>
+                          <p className="mt-1.5 max-w-sm text-xs font-medium leading-relaxed text-[#6E4D36]">
+                            {isAr
+                              ? 'اختر نافذة زووم أو جوجل ميت أو واتساب لتُعرض تلقائياً داخل هذا الإطار، أو اسحب نافذة PiP هنا'
+                              : 'Pick your Zoom, Google Meet, WhatsApp, or any call window to auto-fit inside this frame, or drag a PiP window here'}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={startPipCapture}
+                            className="mt-4 inline-flex items-center gap-2 rounded-xl border border-[#C69C4B] bg-[#4A2E1B] px-4 py-2 text-xs font-extrabold text-[#E5C271] shadow-sm transition hover:bg-[#3D2716] cursor-pointer"
+                          >
+                            <MonitorPlay className="h-4 w-4" />
+                            <span>
+                              {isAr ? 'ربط نافذة المكالمة تلقائياً' : 'Connect Call Window (Auto-Fit)'}
+                            </span>
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     {/* Bottom Fatemi Studio Footer — Selected Student Name */}
@@ -3949,6 +4167,71 @@ const getTodayLocalDateStr = (): string => {
             </div>
               </div>
             </div>
+
+            {/* Restored Movable Floating PiP Video Window */}
+            {quranFullscreen && pipStream && pipFloating && (
+              <div
+                style={{ left: `${pipFloatPos.x}px`, top: `${pipFloatPos.y}px` }}
+                className="fixed z-[90] flex w-[340px] sm:w-[420px] flex-col overflow-hidden rounded-2xl border-2 border-[#C69C4B] bg-[#1C120B] shadow-[0_24px_60px_-12px_rgba(0,0,0,0.55)]"
+              >
+                <div
+                  onPointerDown={(e) => {
+                    pipDragRef.current = {
+                      startX: e.clientX,
+                      startY: e.clientY,
+                      origX: pipFloatPos.x,
+                      origY: pipFloatPos.y,
+                    };
+                  }}
+                  className="flex cursor-grab active:cursor-grabbing items-center justify-between gap-2 border-b border-[#C69C4B]/40 bg-[#FAF6EE] px-3 py-1.5 select-none"
+                >
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <Move className="h-3.5 w-3.5 shrink-0 text-[#8C6422]" />
+                    <span className="truncate text-[11px] font-extrabold text-[#3D2716]">
+                      {studentName || (isAr ? 'مكالمة مباشرة' : 'Live Call PiP')}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setPipFloating(false)}
+                      title={isAr ? 'إرجاع داخل الإطار' : 'Dock Back Inside Frame'}
+                      className="inline-flex items-center gap-1 rounded-md border border-[#C69C4B]/50 bg-white px-2 py-0.5 text-[10px] font-bold text-[#3D2716] hover:bg-[#F3E9D2] cursor-pointer"
+                    >
+                      <Minimize2 className="h-3 w-3" />
+                      <span>{isAr ? 'تثبيت' : 'Dock'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={toggleNativePip}
+                      title={isAr ? 'نافذة عائمة فوق كل التطبيقات' : 'OS Picture-in-Picture'}
+                      className="flex h-6 w-6 items-center justify-center rounded-md border border-[#C69C4B]/50 bg-white text-[#3D2716] hover:bg-[#F3E9D2] cursor-pointer"
+                    >
+                      <PictureInPicture2 className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={stopPipCapture}
+                      title={isAr ? 'إغلاق' : 'Disconnect'}
+                      className="flex h-6 w-6 items-center justify-center rounded-md border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 cursor-pointer"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+                <div className="aspect-video w-full bg-black">
+                  <video
+                    ref={pipFloatVideoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    className={`h-full w-full ${
+                      pipFitMode === 'cover' ? 'object-cover' : 'object-contain'
+                    }`}
+                  />
+                </div>
+              </div>
+            )}
 
             {/* Online Mode Bottom Tanbeeh & Talqeen Dots Preview */}
             {quranFullscreen && studioMode === 'online' && (

@@ -2,6 +2,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { splitArabicAerabClusters } from '../utils/arabicAerab';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
@@ -142,6 +143,8 @@ export interface WordMarkInfo {
   type: 'tanbeeh' | 'talqeen';
   word: string;
   mistakeId: string;
+  aerabIndices?: number[];
+  aerabTexts?: string[];
 }
 
 interface TajweedPdfMushafProps {
@@ -150,6 +153,13 @@ interface TajweedPdfMushafProps {
   markedWords: Record<string, WordMarkInfo>;
   highlightedQuestionVerseKey: string | null;
   onWordClick: (ayah: any, wordIdx: number, cleanWord: string) => void;
+  onAerabSelect?: (
+    ayah: any,
+    wordIdx: number,
+    cleanWord: string,
+    aerabIdx: number,
+    aerabText: string
+  ) => void;
   quranFullscreen?: boolean;
 }
 
@@ -159,21 +169,41 @@ export default function TajweedPdfMushaf({
   markedWords,
   highlightedQuestionVerseKey,
   onWordClick,
+  onAerabSelect,
   quranFullscreen = false,
 }: TajweedPdfMushafProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
   const [usePdfFallback, setUsePdfFallback] = useState<boolean>(false);
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [rendering, setRendering] = useState<boolean>(true);
   const [aspectRatio, setAspectRatio] = useState<number>(776 / 1053);
   const [detectedLines, setDetectedLines] = useState<DetectedLineBox[] | null>(null);
   const [hoveredWord, setHoveredWord] = useState<{
+    wordKey: string;
+    ayah: any;
+    wordIdx: number;
     text: string;
     surah: string;
     ayahNum: number;
-    markType?: 'tanbeeh' | 'talqeen';
+    leftPct: number;
+    topPct: number;
   } | null>(null);
+
+  const scheduleHoverClose = () => {
+    if (hoverCloseTimerRef.current) window.clearTimeout(hoverCloseTimerRef.current);
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      setHoveredWord(null);
+    }, 160);
+  };
+
+  const cancelHoverClose = () => {
+    if (hoverCloseTimerRef.current) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  };
 
   const hdImageUrl = `/mushafs/tajweed-hd/${String(Math.min(604, Math.max(1, currentPage))).padStart(3, '0')}.png`;
 
@@ -406,14 +436,15 @@ export default function TajweedPdfMushaf({
                     `${item.ayah.surah.number}:${item.ayah.numberInSurah}`;
 
                   const weight = estimateArabicWordWeight(item.text);
+                  const aerabClusters = mark?.aerabIndices?.length
+                    ? splitArabicAerabClusters(item.text)
+                    : [];
 
                   let boxStyle =
                     'hover:bg-[#C69C4B]/18 hover:ring-1 hover:ring-[#C69C4B]/65 rounded-md transition-all duration-150 cursor-pointer';
                   if (mark) {
                     boxStyle =
-                      mark.type === 'tanbeeh'
-                        ? 'bg-amber-300/38 ring-1 ring-amber-500/85 border-b-2 border-amber-600/90 rounded-md cursor-pointer shadow-2xs'
-                        : 'bg-sky-300/38 ring-1 ring-sky-500/85 border-b-2 border-sky-600/90 rounded-md cursor-pointer shadow-2xs';
+                      'bg-stone-500/35 ring-1 ring-stone-600/80 rounded-md cursor-pointer shadow-2xs';
                   } else if (isQuestionAyah) {
                     boxStyle =
                       'bg-amber-200/30 ring-1 ring-amber-500/75 rounded-md cursor-pointer';
@@ -424,23 +455,56 @@ export default function TajweedPdfMushaf({
                       key={`pdf-w-${wordKey}`}
                       type="button"
                       onClick={() => onWordClick(item.ayah, item.wordIdx, item.text)}
-                      onMouseEnter={() =>
+                      onMouseEnter={(e) => {
+                        cancelHoverClose();
+                        const cont = containerRef.current;
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        const contRect = cont?.getBoundingClientRect();
+                        const leftPct = contRect
+                          ? Math.min(82, Math.max(18, ((rect.left + rect.width / 2 - contRect.left) / contRect.width) * 100))
+                          : 50;
+                        const topPct = contRect
+                          ? Math.max(8, ((rect.top - contRect.top) / contRect.height) * 100)
+                          : 50;
                         setHoveredWord({
+                          wordKey,
+                          ayah: item.ayah,
+                          wordIdx: item.wordIdx,
                           text: item.text,
                           surah: item.ayah.surah.englishName || `Surah ${item.ayah.surah.number}`,
                           ayahNum: item.ayah.numberInSurah,
-                          markType: mark?.type,
-                        })
-                      }
-                      onMouseLeave={() => setHoveredWord(null)}
+                          leftPct,
+                          topPct,
+                        });
+                      }}
+                      onMouseLeave={scheduleHoverClose}
                       style={
                         !exactBox && isShortCenteredLine
                           ? { width: `${Math.min(28, Math.max(9, Math.round(weight * 2.2)))}%` }
                           : { flexGrow: weight, flexBasis: 0 }
                       }
                       aria-label={`Mark ${item.text}`}
-                      className={`h-[90%] min-w-0 border-0 bg-transparent p-0 ${boxStyle}`}
-                    />
+                      className={`relative h-[90%] min-w-0 border-0 bg-transparent p-0 ${boxStyle}`}
+                    >
+                      {mark?.aerabIndices?.map((aIdx) => {
+                        const total = Math.max(1, aerabClusters.length);
+                        const centerRightPct = Math.min(
+                          92,
+                          Math.max(8, ((aIdx + 0.5) / total) * 100)
+                        );
+                        return (
+                          <span
+                            key={`c-${aIdx}`}
+                            style={{
+                              right: `${centerRightPct}%`,
+                              top: '50%',
+                              transform: 'translate(50%, -50%)',
+                            }}
+                            className="pointer-events-none absolute h-[40%] aspect-square rounded-full border-[1.5px] border-red-600 shadow-2xs"
+                          />
+                        );
+                      })}
+                    </button>
                   );
                 })}
               </div>
@@ -449,37 +513,66 @@ export default function TajweedPdfMushaf({
         </div>
       )}
 
-      {/* Hovered Word Preview Pill */}
-      {hoveredWord && (
-        <div
-          dir="rtl"
-          className={`pointer-events-none absolute ${
-            quranFullscreen ? 'bottom-3' : 'bottom-2'
-          } left-1/2 z-20 -translate-x-1/2 flex items-center gap-2.5 rounded-full border border-[#C69C4B] bg-[#3D2716]/95 px-3.5 py-1 text-white shadow-xl backdrop-blur-xs whitespace-nowrap`}
-        >
-          <span
-            className="text-base font-bold text-[#F7DC94]"
-            style={{ fontFamily: "'Amiri Quran', 'Scheherazade New', 'Amiri', serif" }}
+      {/* Interactive Hovered Word Aerab Selector Popover */}
+      {hoveredWord && (() => {
+        const clusters = splitArabicAerabClusters(hoveredWord.text);
+        const currentMark = markedWords[hoveredWord.wordKey];
+        const showBelow = hoveredWord.topPct < 22;
+        return (
+          <div
+            onMouseEnter={cancelHoverClose}
+            onMouseLeave={scheduleHoverClose}
+            style={{
+              left: `${hoveredWord.leftPct}%`,
+              top: `${hoveredWord.topPct}%`,
+            }}
+            className={`absolute z-30 -translate-x-1/2 ${
+              showBelow ? 'translate-y-6' : '-translate-y-[108%]'
+            } flex flex-col items-center gap-1 rounded-2xl border-2 border-[#C69C4B] bg-[#FFFDF7]/98 px-2.5 py-2 shadow-2xl backdrop-blur-sm`}
           >
-            {hoveredWord.text}
-          </span>
-          <span dir="ltr" className="text-[10px] font-semibold text-amber-100/90">
-            {hoveredWord.surah} : {hoveredWord.ayahNum}
-          </span>
-          {hoveredWord.markType && (
-            <span
-              dir="ltr"
-              className={`rounded-full px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-wide ${
-                hoveredWord.markType === 'tanbeeh'
-                  ? 'bg-amber-400/25 text-amber-200 ring-1 ring-amber-400/60'
-                  : 'bg-sky-400/25 text-sky-200 ring-1 ring-sky-400/60'
-              }`}
-            >
-              {hoveredWord.markType} ✓
-            </span>
-          )}
-        </div>
-      )}
+            <div className="flex items-center gap-1.5 text-[10px] font-bold text-[#6E4D36]">
+              <span>Select Aerab</span>
+              <span className="text-[#C69C4B]">•</span>
+              <span>
+                {hoveredWord.surah} : {hoveredWord.ayahNum}
+              </span>
+            </div>
+            <div dir="rtl" className="flex flex-wrap items-center justify-center gap-1">
+              {clusters.map((cluster, cIdx) => {
+                const isSelected = Boolean(currentMark?.aerabIndices?.includes(cIdx));
+                return (
+                  <button
+                    key={`aerab-${cIdx}`}
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (onAerabSelect) {
+                        onAerabSelect(
+                          hoveredWord.ayah,
+                          hoveredWord.wordIdx,
+                          hoveredWord.text,
+                          cIdx,
+                          cluster
+                        );
+                      } else {
+                        onWordClick(hoveredWord.ayah, hoveredWord.wordIdx, hoveredWord.text);
+                      }
+                    }}
+                    style={{ fontFamily: "'Amiri Quran', 'Scheherazade New', 'Amiri', serif" }}
+                    className={`flex h-8 w-8 items-center justify-center rounded-full text-lg font-bold leading-none transition cursor-pointer ${
+                      isSelected
+                        ? 'border-[1.5px] border-red-600 bg-stone-200 text-stone-900 shadow-xs'
+                        : 'border border-[#C69C4B]/45 bg-white text-[#3D2716] hover:border-red-500 hover:bg-stone-100'
+                    }`}
+                  >
+                    {cluster}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

@@ -46,12 +46,20 @@ import {
   Pause,
   MapPin,
   Video,
+  VideoOff,
+  Mic,
+  MicOff,
+  PhoneOff,
+  Link,
+  FlipHorizontal2,
   Move,
   PictureInPicture2
 } from 'lucide-react';
 import { api, TeacherUser, WorkspaceData } from './src/api';
 import TarteelDeskLogo from './src/components/TarteelDeskLogo';
 import TajweedPdfMushaf from './src/components/TajweedPdfMushaf';
+import MarkedArabicWord from './src/components/MarkedArabicWord';
+import { splitArabicAerabClusters } from './src/utils/arabicAerab';
 import { formatCityClock, formatDurationHMS, getEffectiveTimezone, resolveCityById } from './src/utils/clockCities';
 
 // Convert Quran.com Tajweed <rule class=...> markup into safe <span class="tj-...">
@@ -419,6 +427,8 @@ const getTodayLocalDateStr = (): string => {
   const [onlineQuranAlign, setOnlineQuranAlign] = useState<'left' | 'center' | 'right'>('center');
   const [onlineMarkingOpen, setOnlineMarkingOpen] = useState<boolean>(false);
   const [onlineAhkaamOpen, setOnlineAhkaamOpen] = useState<boolean>(false);
+  const [fullscreenJuzMenuOpen, setFullscreenJuzMenuOpen] = useState<boolean>(false);
+  const fullscreenJuzMenuRef = useRef<HTMLDivElement | null>(null);
   const [clockNow, setClockNow] = useState<Date>(() => new Date());
   const [classTimerSeconds, setClassTimerSeconds] = useState<number>(0);
   const [classTimerRunning, setClassTimerRunning] = useState<boolean>(false);
@@ -429,10 +439,31 @@ const getTodayLocalDateStr = (): string => {
   const [pipStream, setPipStream] = useState<MediaStream | null>(null);
   const [pipFitMode, setPipFitMode] = useState<'contain' | 'cover'>('contain');
   const [pipFloating, setPipFloating] = useState<boolean>(false);
+  const [pipMicMuted, setPipMicMuted] = useState<boolean>(false);
+  const [pipVideoPaused, setPipVideoPaused] = useState<boolean>(false);
+  const [pipCallEnded, setPipCallEnded] = useState<boolean>(false);
+  const [pipZoom, setPipZoom] = useState<number>(1);
+  const [pipMirrored, setPipMirrored] = useState<boolean>(false);
+  const [pipEmbedUrl, setPipEmbedUrl] = useState<string>('');
+  const [pipEmbedInput, setPipEmbedInput] = useState<string>('');
+  const [pipEmbedActive, setPipEmbedActive] = useState<boolean>(false);
+  const [pipUrlMode, setPipUrlMode] = useState<boolean>(false);
   const [pipFloatPos, setPipFloatPos] = useState<{ x: number; y: number }>({ x: 24, y: 84 });
   const pipVideoRef = useRef<HTMLVideoElement | null>(null);
   const pipFloatVideoRef = useRef<HTMLVideoElement | null>(null);
   const pipDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(null);
+  const misriHoverTimerRef = useRef<number | null>(null);
+  const [hoveredMisriWord, setHoveredMisriWord] = useState<{
+    wordKey: string;
+    ayah: any;
+    wordIdx: number;
+    text: string;
+    surah: string;
+    ayahNum: number;
+    x: number;
+    y: number;
+    bottomY: number;
+  } | null>(null);
   const [mushafStageSize, setMushafStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [mushafNaturalSize, setMushafNaturalSize] = useState<{ w: number; h: number }>({ w: 545, h: 700 });
   const [pageTurnDir, setPageTurnDir] = useState<'next' | 'prev'>('next');
@@ -468,7 +499,7 @@ const getTodayLocalDateStr = (): string => {
 
   // 4. Mistake Words, Aerab & Multi-Select Tajweed Ahkaam / Makharij
   const [mistakeWordInput, setMistakeWordInput] = useState('');
-  const [selectedAhkaam, setSelectedAhkaam] = useState(['حركات']);
+  const [selectedAhkaam, setSelectedAhkaam] = useState<string[]>([]);
   const [ahkaamDropdownOpen, setAhkaamDropdownOpen] = useState(false);
   const [ahkaamSearch, setAhkaamSearch] = useState('');
 
@@ -646,6 +677,27 @@ const getTodayLocalDateStr = (): string => {
     return () => window.clearInterval(id);
   }, [quranFullscreen, classTimerRunning]);
 
+  // Close full-screen Juz dropdown when exiting full screen or clicking outside
+  useEffect(() => {
+    if (!quranFullscreen) {
+      setFullscreenJuzMenuOpen(false);
+    }
+  }, [quranFullscreen]);
+
+  useEffect(() => {
+    if (!fullscreenJuzMenuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (
+        fullscreenJuzMenuRef.current &&
+        !fullscreenJuzMenuRef.current.contains(e.target as Node)
+      ) {
+        setFullscreenJuzMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [fullscreenJuzMenuOpen]);
+
   // Dynamically measure full-screen Mushaf stage & natural card size for zero-scroll fit
   useEffect(() => {
     if (!quranFullscreen) return;
@@ -716,10 +768,22 @@ const getTodayLocalDateStr = (): string => {
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: true,
-        audio: false,
-      });
+      // Close any existing OS Picture-in-Picture window so there is never a duplicate 2nd PiP video
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture().catch(() => {});
+      }
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: true,
+          audio: true,
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getDisplayMedia({
+          video: true,
+          audio: false,
+        });
+      }
       if (pipStream) {
         pipStream.getTracks().forEach((t) => t.stop());
       }
@@ -728,10 +792,14 @@ const getTodayLocalDateStr = (): string => {
         videoTrack.onended = () => {
           setPipStream(null);
           setPipFloating(false);
+          setPipCallEnded(true);
         };
       }
-      setPipStream(stream);
+      setPipEmbedActive(false);
+      setPipCallEnded(false);
+      setPipVideoPaused(false);
       setPipFloating(false);
+      setPipStream(stream);
     } catch (err: any) {
       if (err?.name !== 'AbortError' && err?.name !== 'NotAllowedError') {
         showToast(
@@ -743,7 +811,7 @@ const getTodayLocalDateStr = (): string => {
     }
   };
 
-  const stopPipCapture = () => {
+  const stopPipCapture = (markEnded = false) => {
     if (document.pictureInPictureElement) {
       document.exitPictureInPicture().catch(() => {});
     }
@@ -752,6 +820,58 @@ const getTodayLocalDateStr = (): string => {
     }
     setPipStream(null);
     setPipFloating(false);
+    setPipVideoPaused(false);
+    if (pipEmbedActive) {
+      setPipEmbedActive(false);
+    }
+    setPipCallEnded(markEnded);
+  };
+
+  const handleTogglePipMic = () => {
+    setPipMicMuted((prev) => {
+      const next = !prev;
+      if (pipStream) {
+        pipStream.getAudioTracks().forEach((t) => {
+          t.enabled = !next;
+        });
+      }
+      const vid = pipFloating ? pipFloatVideoRef.current : pipVideoRef.current;
+      if (vid) {
+        vid.muted = next;
+      }
+      return next;
+    });
+  };
+
+  const handleTogglePipVideo = () => {
+    setPipVideoPaused((prev) => {
+      const next = !prev;
+      if (pipStream) {
+        pipStream.getVideoTracks().forEach((t) => {
+          t.enabled = !next;
+        });
+      }
+      return next;
+    });
+  };
+
+  const handleConnectEmbedCall = (rawUrl?: string) => {
+    const trimmed = (rawUrl ?? pipEmbedInput).trim();
+    if (!trimmed) return;
+    const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    if (document.pictureInPictureElement) {
+      document.exitPictureInPicture().catch(() => {});
+    }
+    if (pipStream) {
+      pipStream.getTracks().forEach((t) => t.stop());
+      setPipStream(null);
+    }
+    setPipEmbedUrl(normalized);
+    setPipEmbedInput(normalized);
+    setPipEmbedActive(true);
+    setPipCallEnded(false);
+    setPipFloating(false);
+    setPipUrlMode(false);
   };
 
   const toggleNativePip = async () => {
@@ -1448,7 +1568,7 @@ const getTodayLocalDateStr = (): string => {
         page: currentPage,
         word: cleanWord,
         type: activeRowFocus.toUpperCase(),
-        ahkaam: selectedAhkaam.length > 0 ? [...selectedAhkaam] : ['حركات']
+        ahkaam: [...selectedAhkaam]
       };
 
       setMistakeLogs((prev) => [newLog, ...prev]);
@@ -1456,6 +1576,137 @@ const getTodayLocalDateStr = (): string => {
         `Added "${cleanWord}" to ${activeRowFocus.toUpperCase()} & Mistakes list`
       );
     }
+  };
+
+  const scheduleMisriHoverClose = () => {
+    if (misriHoverTimerRef.current) window.clearTimeout(misriHoverTimerRef.current);
+    misriHoverTimerRef.current = window.setTimeout(() => {
+      setHoveredMisriWord(null);
+    }, 160);
+  };
+
+  const cancelMisriHoverClose = () => {
+    if (misriHoverTimerRef.current) {
+      window.clearTimeout(misriHoverTimerRef.current);
+      misriHoverTimerRef.current = null;
+    }
+  };
+
+  const handleAerabSelect = (
+    ayah: any,
+    wordIdx: number,
+    cleanWord: string,
+    aerabIdx: number,
+    aerabText: string
+  ) => {
+    const wordKey = `${currentPage}-${ayah.number}-${wordIdx}`;
+    const existingMark = markedWords[wordKey];
+    const surahInfo = SURAH_LIST.find((s) => s.number === ayah.surah.number);
+    const surahEnglish = ayah.surah.englishName || surahInfo?.name || `Surah ${ayah.surah.number}`;
+    const formattedDate = formatDisplayDate(sessionDate);
+
+    setMistakeWordInput(`${cleanWord} (${aerabText})`);
+    navigator.clipboard?.writeText(cleanWord).catch(() => {});
+
+    if (existingMark) {
+      const prevIndices: number[] = Array.isArray(existingMark.aerabIndices)
+        ? existingMark.aerabIndices
+        : [];
+      const prevTexts: string[] = Array.isArray(existingMark.aerabTexts)
+        ? existingMark.aerabTexts
+        : [];
+
+      if (prevIndices.includes(aerabIdx)) {
+        const nextPairs = prevIndices
+          .map((idx, i) => ({ idx, txt: prevTexts[i] || '' }))
+          .filter((p) => p.idx !== aerabIdx);
+
+        if (nextPairs.length === 0) {
+          setMarkedWords((prev) => {
+            const copy = { ...prev };
+            delete copy[wordKey];
+            return copy;
+          });
+          updatePageEval(currentPage, (prev) => ({
+            ...prev,
+            [existingMark.type]: Math.max(0, prev[existingMark.type] - 1),
+          }));
+          setMistakeLogs((prev) => prev.filter((item) => item.id !== existingMark.mistakeId));
+          showToast(`Removed mark on "${cleanWord}"`);
+          return;
+        }
+
+        const nextIndices = nextPairs.map((p) => p.idx);
+        const nextTexts = nextPairs.map((p) => p.txt);
+        setMarkedWords((prev) => ({
+          ...prev,
+          [wordKey]: {
+            ...existingMark,
+            aerabIndices: nextIndices,
+            aerabTexts: nextTexts,
+          },
+        }));
+        setMistakeLogs((prev) =>
+          prev.map((item) =>
+            item.id === existingMark.mistakeId
+              ? { ...item, word: `${cleanWord} (${nextTexts.join('، ')})` }
+              : item
+          )
+        );
+        return;
+      }
+
+      const nextIndices = [...prevIndices, aerabIdx];
+      const nextTexts = [...prevTexts, aerabText];
+      setMarkedWords((prev) => ({
+        ...prev,
+        [wordKey]: {
+          ...existingMark,
+          aerabIndices: nextIndices,
+          aerabTexts: nextTexts,
+        },
+      }));
+      setMistakeLogs((prev) =>
+        prev.map((item) =>
+          item.id === existingMark.mistakeId
+            ? { ...item, word: `${cleanWord} (${nextTexts.join('، ')})` }
+            : item
+        )
+      );
+      showToast(`Circled "${aerabText}" in "${cleanWord}"`);
+      return;
+    }
+
+    const mistakeId = `word-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setMarkedWords((prev) => ({
+      ...prev,
+      [wordKey]: {
+        type: activeRowFocus,
+        word: cleanWord,
+        mistakeId,
+        aerabIndices: [aerabIdx],
+        aerabTexts: [aerabText],
+      },
+    }));
+
+    updatePageEval(currentPage, (prev) => ({
+      ...prev,
+      [activeRowFocus]: prev[activeRowFocus] + 1,
+    }));
+
+    const newLog = {
+      id: mistakeId,
+      date: formattedDate,
+      modeJuz: `${markingMode} (Juz ${selectedJuz})`,
+      surahAyat: `Surah: ${surahEnglish}, Ayat: ${ayah.numberInSurah}`,
+      page: currentPage,
+      word: `${cleanWord} (${aerabText})`,
+      type: activeRowFocus.toUpperCase(),
+      ahkaam: [...selectedAhkaam],
+    };
+
+    setMistakeLogs((prev) => [newLog, ...prev]);
+    showToast(`Marked "${aerabText}" in "${cleanWord}"`);
   };
 
   // Manual Add Mistake Entry from Text Box
@@ -1477,7 +1728,7 @@ const getTodayLocalDateStr = (): string => {
       page: currentPage,
       word: trimmed,
       type: activeRowFocus.toUpperCase(),
-      ahkaam: selectedAhkaam.length > 0 ? [...selectedAhkaam] : ['harakat']
+      ahkaam: [...selectedAhkaam]
     };
 
     setMistakeLogs((prev) => [newLog, ...prev]);
@@ -3378,7 +3629,7 @@ const getTodayLocalDateStr = (): string => {
             <div
               className={`flex items-center justify-between border border-[#C69C4B]/35 bg-white shadow-xs shrink-0 ${
                 quranFullscreen
-                  ? 'mx-auto mb-1 w-fit max-w-full flex-nowrap gap-1.5 overflow-x-auto rounded-xl px-2.5 py-1'
+                  ? 'relative z-40 mx-auto mb-1 w-fit max-w-full flex-wrap justify-center gap-1.5 overflow-visible rounded-xl px-2.5 py-1'
                   : 'mb-2 flex-wrap gap-2 rounded-2xl px-3.5 py-2'
               }`}
             >
@@ -3387,6 +3638,97 @@ const getTodayLocalDateStr = (): string => {
                 <span className={quranFullscreen ? 'text-[11px] font-extrabold text-[#3D2716]' : 'text-xs font-bold text-[#3D2716]'}>
                   {quranFullscreen ? `P.${currentPage}` : 'Click Word to Mark:'}
                 </span>
+
+                {/* Premium Juz Select Dropdown (Hover or Click — Juz Only, No Surah in Brackets) */}
+                {quranFullscreen && (
+                  <div
+                    ref={fullscreenJuzMenuRef}
+                    onMouseEnter={() => setFullscreenJuzMenuOpen(true)}
+                    onMouseLeave={() => setFullscreenJuzMenuOpen(false)}
+                    className="relative shrink-0"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setFullscreenJuzMenuOpen((o) => !o)}
+                      title={isAr ? 'مرر أو اضغط لاختيار الجزء' : 'Hover or click to select Juz (1–30)'}
+                      className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-extrabold transition cursor-pointer whitespace-nowrap ${
+                        fullscreenJuzMenuOpen
+                          ? 'border-[#4A2E1B] bg-[#4A2E1B] text-[#E5C271] shadow-xs'
+                          : 'border-[#C69C4B]/60 bg-gradient-to-b from-[#FFFDF7] to-[#FAF6EE] text-[#3D2716] hover:border-[#C69C4B] hover:shadow-2xs'
+                      }`}
+                    >
+                      <Layers
+                        className={`h-3 w-3 ${
+                          fullscreenJuzMenuOpen ? 'text-[#E5C271]' : 'text-[#C69C4B]'
+                        }`}
+                      />
+                      <span>{isAr ? `الجزء ${selectedJuz}` : `Juz ${selectedJuz}`}</span>
+                      <ChevronDown
+                        className={`h-3 w-3 transition-transform duration-150 ${
+                          fullscreenJuzMenuOpen ? 'rotate-180 text-[#E5C271]' : 'text-[#8C6422]'
+                        }`}
+                      />
+                    </button>
+
+                    {fullscreenJuzMenuOpen && (
+                      <div className="absolute left-0 top-full z-50 pt-1.5">
+                        <div className="w-[290px] sm:w-[324px] rounded-2xl border-2 border-[#C69C4B] bg-[#FFFDF8] p-2.5 shadow-2xl">
+                          <div className="mb-2 flex items-center justify-between border-b border-[#C69C4B]/25 pb-1.5">
+                            <div className="flex items-center gap-1.5">
+                              <Layers className="h-3.5 w-3.5 text-[#C69C4B]" />
+                              <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#3D2716]">
+                                {isAr ? 'اختر الجزء' : 'Select Juz'}
+                              </span>
+                            </div>
+                            <span className="rounded-full border border-[#C69C4B]/40 bg-[#FAF6EE] px-2 py-0.5 text-[10px] font-extrabold text-[#8C6422]">
+                              {isAr ? `الجزء ${selectedJuz}` : `Juz ${selectedJuz}`}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-5 gap-1">
+                            {JUZ_DATA.map((j) => {
+                              const isActive = j.juz === selectedJuz;
+                              return (
+                                <button
+                                  key={j.juz}
+                                  type="button"
+                                  onClick={() => {
+                                    handleSelectJuz(j.juz);
+                                    setFullscreenJuzMenuOpen(false);
+                                  }}
+                                  className={`rounded-lg px-1.5 py-1.5 text-[11px] font-extrabold transition cursor-pointer whitespace-nowrap ${
+                                    isActive
+                                      ? 'bg-[#4A2E1B] text-[#E5C271] shadow-xs ring-1 ring-[#C69C4B]'
+                                      : 'border border-[#C69C4B]/30 bg-[#FAF6EE] text-[#3D2716] hover:border-[#C69C4B] hover:bg-[#F3E9D2]'
+                                  }`}
+                                >
+                                  {isAr ? `الجزء ${j.juz}` : `Juz ${j.juz}`}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Murajah Refresh Question Icon in Full Screen */}
+                {quranFullscreen && markingMode === 'Murajah' && (
+                  <button
+                    type="button"
+                    disabled={loadingMurajahQ}
+                    onClick={() => generateMurajahQuestion(selectedJuz)}
+                    title={
+                      isAr
+                        ? `سؤال جديد من الجزء ${selectedJuz}`
+                        : `Refresh Question from Juz ${selectedJuz}`
+                    }
+                    className="flex items-center gap-1 rounded-lg border border-[#C69C4B]/70 bg-[#4A2E1B] px-2 py-1 text-[10px] font-extrabold text-[#E5C271] shadow-xs transition hover:bg-[#3D2716] active:scale-95 disabled:opacity-60 cursor-pointer whitespace-nowrap"
+                  >
+                    <RefreshCw className={`h-3 w-3 ${loadingMurajahQ ? 'animate-spin' : ''}`} />
+                    <span>{isAr ? 'سؤال جديد' : 'Question'}</span>
+                  </button>
+                )}
               </div>
               <div className={`flex items-center ${quranFullscreen ? 'flex-nowrap gap-1 shrink-0' : 'flex-wrap gap-2'}`}>
                 {/* Premium Zoom In / Out Control */}
@@ -3562,6 +3904,67 @@ const getTodayLocalDateStr = (): string => {
               </div>
             </div>
 
+            {/* Compact Live Murajah Question Strip inside Full-Screen Quran Mode */}
+            {quranFullscreen && markingMode === 'Murajah' && (
+              <div className="mx-auto mb-1 flex w-fit max-w-full shrink-0 flex-wrap items-center justify-center gap-2 rounded-xl border border-[#C69C4B]/55 bg-gradient-to-r from-[#FFFDF8] via-[#FAF6EE] to-[#F5ECDC] px-2.5 py-1 shadow-xs">
+                <div className="flex items-center gap-1 text-[10px] font-extrabold uppercase tracking-wider text-[#8C6422] shrink-0">
+                  <Sparkles className="h-3 w-3 text-[#C69C4B]" />
+                  <span>{isAr ? `سؤال الجزء ${selectedJuz}` : `Juz ${selectedJuz} Q`}</span>
+                </div>
+
+                {loadingMurajahQ && !murajahQuestion ? (
+                  <span className="text-[11px] font-semibold text-[#6E4D36]">
+                    {isAr ? `جاري اختيار سؤال من الجزء ${selectedJuz}...` : `Picking question from Juz ${selectedJuz}...`}
+                  </span>
+                ) : murajahQuestion ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHighlightedQuestionVerseKey(murajahQuestion.verseKey);
+                        jumpToPage(murajahQuestion.page);
+                      }}
+                      title={`Click to open & highlight Page ${murajahQuestion.page}`}
+                      className="flex items-center gap-2 rounded-lg border border-[#C69C4B]/40 bg-white px-2.5 py-0.5 transition hover:border-[#C69C4B] hover:bg-[#FAF6EE] cursor-pointer"
+                    >
+                      <span
+                        dir="rtl"
+                        lang="ar"
+                        className="text-sm font-bold text-[#231712] leading-snug"
+                        style={{ fontFamily: "'Amiri Quran', 'Scheherazade New', 'Amiri', serif" }}
+                      >
+                        {murajahQuestion.openingWords}
+                      </span>
+                      <span className="text-[10px] font-bold text-[#6E4D36] whitespace-nowrap">
+                        • {murajahQuestion.surahName} ({murajahQuestion.ayahNumber}) • P.{murajahQuestion.page}
+                      </span>
+                    </button>
+
+                    {highlightedQuestionVerseKey && (
+                      <button
+                        type="button"
+                        onClick={() => setHighlightedQuestionVerseKey(null)}
+                        title="Clear Ayah Highlight"
+                        className="flex h-5 w-5 items-center justify-center rounded-md border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 cursor-pointer shrink-0"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={loadingMurajahQ}
+                      onClick={() => generateMurajahQuestion(selectedJuz)}
+                      title={`New Question from Juz ${selectedJuz}`}
+                      className="flex h-6 w-6 items-center justify-center rounded-lg border border-[#C69C4B]/50 bg-[#4A2E1B] text-[#E5C271] transition hover:bg-[#3D2716] active:scale-95 disabled:opacity-60 cursor-pointer shrink-0"
+                    >
+                      <RefreshCw className={`h-3 w-3 ${loadingMurajahQ ? 'animate-spin' : ''}`} />
+                    </button>
+                  </>
+                ) : null}
+              </div>
+            )}
+
             <div
               ref={fullscreenStageRowRef}
               className={
@@ -3610,52 +4013,66 @@ const getTodayLocalDateStr = (): string => {
                             {isAr ? 'إطار الاتصال المرئي (PiP)' : 'Live Class • PiP Frame'}
                           </span>
                         </div>
-                        {pipStream && (
+                        {(pipStream || pipEmbedActive) && (
                           <div className="flex items-center gap-1">
+                            {pipStream && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => setPipFitMode((m) => (m === 'contain' ? 'cover' : 'contain'))}
+                                  title={pipFitMode === 'contain' ? 'Fill Frame' : 'Fit Whole Video'}
+                                  className="rounded-lg border border-[#C69C4B]/45 bg-white/95 px-2 py-1 text-[10px] font-bold text-[#3D2716] transition hover:bg-[#FAF6EE] cursor-pointer"
+                                >
+                                  {pipFitMode === 'contain' ? (isAr ? 'ملء' : 'Fill') : isAr ? 'احتواء' : 'Fit'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setPipZoom((z) => (z >= 1.5 ? 1 : Number((z + 0.25).toFixed(2))))}
+                                  title={isAr ? 'تكبير/قص الفيديو' : 'Zoom / Crop Student View'}
+                                  className="rounded-lg border border-[#C69C4B]/45 bg-white/95 px-1.5 py-1 text-[10px] font-bold text-[#3D2716] transition hover:bg-[#FAF6EE] cursor-pointer"
+                                >
+                                  {pipZoom}x
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setPipFloating((f) => !f)}
+                                  title={
+                                    pipFloating
+                                      ? isAr
+                                        ? 'إرجاع الفيديو داخل الإطار'
+                                        : 'Dock Video Back Inside Frame'
+                                      : isAr
+                                      ? 'فك الفيديو وتحريكه بحرية على الشاشة'
+                                      : 'Float Call Window'
+                                  }
+                                  className="flex h-6 w-6 items-center justify-center rounded-lg border border-[#C69C4B]/45 bg-white/95 text-[#3D2716] transition hover:bg-[#FAF6EE] cursor-pointer"
+                                >
+                                  {pipFloating ? <Minimize2 className="h-3 w-3" /> : <Move className="h-3 w-3" />}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={startPipCapture}
+                                  title={isAr ? 'تغيير نافذة المكالمة' : 'Switch Video Call Window'}
+                                  className="flex h-6 w-6 items-center justify-center rounded-lg border border-[#C69C4B]/45 bg-white/95 text-[#3D2716] transition hover:bg-[#FAF6EE] cursor-pointer"
+                                >
+                                  <RefreshCw className="h-3 w-3" />
+                                </button>
+                              </>
+                            )}
+                            {pipEmbedActive && (
+                              <button
+                                type="button"
+                                onClick={() => setPipEmbedUrl((u) => u)}
+                                title={isAr ? 'إعادة تحميل المكالمة' : 'Reload Call'}
+                                className="flex h-6 w-6 items-center justify-center rounded-lg border border-[#C69C4B]/45 bg-white/95 text-[#3D2716] transition hover:bg-[#FAF6EE] cursor-pointer"
+                              >
+                                <RefreshCw className="h-3 w-3" />
+                              </button>
+                            )}
                             <button
                               type="button"
-                              onClick={() => setPipFitMode((m) => (m === 'contain' ? 'cover' : 'contain'))}
-                              title={pipFitMode === 'contain' ? 'Fill Frame' : 'Fit Whole Video'}
-                              className="rounded-lg border border-[#C69C4B]/45 bg-white/95 px-2 py-1 text-[10px] font-bold text-[#3D2716] transition hover:bg-[#FAF6EE] cursor-pointer"
-                            >
-                              {pipFitMode === 'contain' ? (isAr ? 'ملء' : 'Fill') : isAr ? 'احتواء' : 'Fit'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setPipFloating((f) => !f)}
-                              title={
-                                pipFloating
-                                  ? isAr
-                                    ? 'إرجاع الفيديو داخل الإطار'
-                                    : 'Dock Video Back Inside Frame'
-                                  : isAr
-                                  ? 'فك الفيديو وتحريكه بحرية على الشاشة'
-                                  : 'Restore & Move PiP Video Anywhere on Screen'
-                              }
-                              className="flex h-6 w-6 items-center justify-center rounded-lg border border-[#C69C4B]/45 bg-white/95 text-[#3D2716] transition hover:bg-[#FAF6EE] cursor-pointer"
-                            >
-                              {pipFloating ? <Minimize2 className="h-3 w-3" /> : <Move className="h-3 w-3" />}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={toggleNativePip}
-                              title={isAr ? 'نافذة عائمة فوق كل التطبيقات' : 'Pop Out OS Picture-in-Picture'}
-                              className="flex h-6 w-6 items-center justify-center rounded-lg border border-[#C69C4B]/45 bg-white/95 text-[#3D2716] transition hover:bg-[#FAF6EE] cursor-pointer"
-                            >
-                              <PictureInPicture2 className="h-3 w-3" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={startPipCapture}
-                              title={isAr ? 'تغيير نافذة المكالمة' : 'Switch Video Call Window'}
-                              className="flex h-6 w-6 items-center justify-center rounded-lg border border-[#C69C4B]/45 bg-white/95 text-[#3D2716] transition hover:bg-[#FAF6EE] cursor-pointer"
-                            >
-                              <RefreshCw className="h-3 w-3" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={stopPipCapture}
-                              title={isAr ? 'إيقاف البث' : 'Disconnect Video'}
+                              onClick={() => stopPipCapture(false)}
+                              title={isAr ? 'إغلاق' : 'Disconnect Video'}
                               className="flex h-6 w-6 items-center justify-center rounded-lg border border-rose-200 bg-rose-50 text-rose-700 transition hover:bg-rose-100 cursor-pointer"
                             >
                               <X className="h-3 w-3" />
@@ -3667,16 +4084,136 @@ const getTodayLocalDateStr = (): string => {
 
                     {/* Center Video Call PiP Stage */}
                     <div className="relative z-10 my-2.5 flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden rounded-2xl border border-dashed border-[#C69C4B]/50 bg-white/60 text-center shadow-inner">
-                      {pipStream && !pipFloating ? (
-                        <video
-                          ref={pipVideoRef}
-                          autoPlay
-                          playsInline
-                          muted
-                          className={`h-full w-full bg-[#1C120B] ${
-                            pipFitMode === 'cover' ? 'object-cover' : 'object-contain'
-                          }`}
-                        />
+                      {pipEmbedActive && pipEmbedUrl ? (
+                        <div className="relative flex h-full w-full flex-col bg-[#1C120B]">
+                          <iframe
+                            src={pipEmbedUrl}
+                            title="Interactive Call Frame"
+                            allow="camera; microphone; display-capture; autoplay; clipboard-write; fullscreen"
+                            className="h-full w-full flex-1 border-0"
+                          />
+                          {/* Quick In-Frame Bar for Embedded Call */}
+                          <div className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-[#C69C4B]/50 bg-[#1C120B]/85 px-2.5 py-1.5 shadow-xl backdrop-blur-md">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const cur = pipEmbedUrl;
+                                setPipEmbedUrl('');
+                                setTimeout(() => setPipEmbedUrl(cur), 50);
+                              }}
+                              title={isAr ? 'إعادة الانضمام' : 'Rejoin Call'}
+                              className="flex h-8 items-center gap-1 rounded-full bg-white/15 px-3 text-[11px] font-bold text-white transition hover:bg-white/25 cursor-pointer"
+                            >
+                              <RefreshCw className="h-3.5 w-3.5 text-[#E5C271]" />
+                              <span>{isAr ? 'إعادة' : 'Rejoin'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => stopPipCapture(true)}
+                              title={isAr ? 'إنهاء المكالمة' : 'End / Cut Call'}
+                              className="flex h-8 items-center gap-1 rounded-full bg-rose-600 px-3 text-[11px] font-bold text-white transition hover:bg-rose-700 cursor-pointer"
+                            >
+                              <PhoneOff className="h-3.5 w-3.5" />
+                              <span>{isAr ? 'إنهاء' : 'Cut'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      ) : pipStream && !pipFloating ? (
+                        <div className="relative flex h-full w-full items-center justify-center overflow-hidden bg-[#1C120B]">
+                          <video
+                            ref={pipVideoRef}
+                            autoPlay
+                            playsInline
+                            muted={pipMicMuted}
+                            style={{
+                              transform: `${pipMirrored ? 'scaleX(-1) ' : ''}scale(${pipZoom})`,
+                            }}
+                            className={`h-full w-full transition-transform duration-200 ${
+                              pipFitMode === 'cover' ? 'object-cover' : 'object-contain'
+                            } ${pipVideoPaused ? 'opacity-10 blur-sm' : 'opacity-100'}`}
+                          />
+
+                          {pipVideoPaused && (
+                            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center bg-[#1C120B]/70 text-[#FAF6EE]">
+                              <div className="mb-2 flex h-12 w-12 items-center justify-center rounded-full border border-[#C69C4B]/60 bg-[#4A2E1B]/90">
+                                <VideoOff className="h-6 w-6 text-[#E5C271]" />
+                              </div>
+                              <span className="text-xs font-extrabold tracking-wide">
+                                {isAr ? 'تم إيقاف عرض الفيديو مؤقتاً' : 'Video Feed Paused'}
+                              </span>
+                            </div>
+                          )}
+
+                          {/* Platform-Style In-Frame Call Controls (Mute, Video, Zoom, Mirror, Rejoin, Cut) */}
+                          <div className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-[#C69C4B]/55 bg-[#1C120B]/85 px-2.5 py-1.5 shadow-2xl backdrop-blur-md">
+                            <button
+                              type="button"
+                              onClick={handleTogglePipMic}
+                              title={pipMicMuted ? (isAr ? 'إلغاء كتم الصوت' : 'Unmute Call Audio') : (isAr ? 'كتم الصوت' : 'Mute Call Audio')}
+                              className={`flex h-8 w-8 items-center justify-center rounded-full transition cursor-pointer ${
+                                pipMicMuted
+                                  ? 'bg-rose-600 text-white hover:bg-rose-700'
+                                  : 'bg-white/15 text-white hover:bg-white/25'
+                              }`}
+                            >
+                              {pipMicMuted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={handleTogglePipVideo}
+                              title={pipVideoPaused ? (isAr ? 'تشغيل الفيديو' : 'Resume Video') : (isAr ? 'إيقاف الفيديو' : 'Pause / Hide Video')}
+                              className={`flex h-8 w-8 items-center justify-center rounded-full transition cursor-pointer ${
+                                pipVideoPaused
+                                  ? 'bg-amber-500 text-[#1C120B] hover:bg-amber-400'
+                                  : 'bg-white/15 text-white hover:bg-white/25'
+                              }`}
+                            >
+                              {pipVideoPaused ? <VideoOff className="h-4 w-4" /> : <Video className="h-4 w-4" />}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => setPipMirrored((m) => !m)}
+                              title={isAr ? 'عكس الصورة' : 'Mirror Video'}
+                              className={`flex h-8 w-8 items-center justify-center rounded-full transition cursor-pointer ${
+                                pipMirrored
+                                  ? 'bg-[#C69C4B] text-[#1C120B]'
+                                  : 'bg-white/15 text-white hover:bg-white/25'
+                              }`}
+                            >
+                              <FlipHorizontal2 className="h-4 w-4" />
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => setPipZoom((z) => (z >= 1.5 ? 1 : Number((z + 0.25).toFixed(2))))}
+                              title={isAr ? 'تكبير' : 'Zoom / Crop'}
+                              className="flex h-8 items-center justify-center rounded-full bg-white/15 px-2 text-[11px] font-extrabold text-[#E5C271] transition hover:bg-white/25 cursor-pointer"
+                            >
+                              {pipZoom}x
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={startPipCapture}
+                              title={isAr ? 'إعادة الربط / تغيير النافذة' : 'Rejoin / Switch Call Window'}
+                              className="flex h-8 w-8 items-center justify-center rounded-full bg-white/15 text-[#E5C271] transition hover:bg-white/25 cursor-pointer"
+                            >
+                              <RefreshCw className="h-4 w-4" />
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => stopPipCapture(true)}
+                              title={isAr ? 'إنهاء المكالمة' : 'Cut / End Call'}
+                              className="flex h-8 items-center gap-1 rounded-full bg-rose-600 px-3 text-[11px] font-extrabold text-white shadow-sm transition hover:bg-rose-700 cursor-pointer"
+                            >
+                              <PhoneOff className="h-3.5 w-3.5" />
+                              <span>{isAr ? 'إنهاء' : 'Cut'}</span>
+                            </button>
+                          </div>
+                        </div>
                       ) : pipStream && pipFloating ? (
                         <div className="flex flex-col items-center justify-center p-5">
                           <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-[#C69C4B]/40 bg-[#FAF6EE] text-[#8C6422] shadow-xs">
@@ -3699,6 +4236,43 @@ const getTodayLocalDateStr = (): string => {
                             {isAr ? 'إرجاع داخل الإطار' : 'Dock Back Inside Frame'}
                           </button>
                         </div>
+                      ) : pipCallEnded ? (
+                        <div className="flex flex-col items-center justify-center p-5">
+                          <div className="mb-3 flex h-14 w-14 items-center justify-center rounded-2xl border border-rose-200 bg-rose-50 text-rose-600 shadow-xs">
+                            <PhoneOff className="h-7 w-7" />
+                          </div>
+                          <p className="text-sm sm:text-base font-extrabold text-[#3D2716]">
+                            {isAr ? 'تم إنهاء عرض المكالمة' : 'Call Ended'}
+                          </p>
+                          <p className="mt-1 max-w-xs text-xs font-medium text-[#6E4D36]">
+                            {isAr
+                              ? 'اضغط إعادة الانضمام للرجوع إلى نافذة المكالمة مباشرة'
+                              : 'Click Rejoin to reconnect your call window or link'}
+                          </p>
+                          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (pipEmbedUrl) {
+                                  handleConnectEmbedCall(pipEmbedUrl);
+                                } else {
+                                  startPipCapture();
+                                }
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-[#C69C4B] bg-[#4A2E1B] px-4 py-2 text-xs font-extrabold text-[#E5C271] shadow-sm transition hover:bg-[#3D2716] cursor-pointer"
+                            >
+                              <RefreshCw className="h-4 w-4" />
+                              <span>{isAr ? 'إعادة الانضمام' : 'Rejoin Call'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPipCallEnded(false)}
+                              className="inline-flex items-center gap-1 rounded-xl border border-[#C69C4B]/45 bg-white px-3 py-2 text-xs font-bold text-[#3D2716] transition hover:bg-[#FAF6EE] cursor-pointer"
+                            >
+                              <span>{isAr ? 'تغيير المصدر' : 'Change Source'}</span>
+                            </button>
+                          </div>
+                        </div>
                       ) : (
                         <div className="relative flex h-full w-full flex-col items-center justify-center p-5">
                           {/* Subtle Video Call Viewfinder Corner Brackets */}
@@ -3711,23 +4285,59 @@ const getTodayLocalDateStr = (): string => {
                             <Video className="h-7 w-7 opacity-85" />
                           </div>
                           <p className="text-sm sm:text-base font-extrabold text-[#3D2716]">
-                            {isAr ? 'ضع أو اربط نافذة الاتصال المرئي هنا' : 'Connect or Place Call Window Here'}
+                            {isAr ? 'ضع أو اربط نافذة الاتصال المرئي هنا' : 'Connect Call Inside This Frame'}
                           </p>
                           <p className="mt-1.5 max-w-sm text-xs font-medium leading-relaxed text-[#6E4D36]">
                             {isAr
-                              ? 'اختر نافذة زووم أو جوجل ميت أو واتساب لتُعرض تلقائياً داخل هذا الإطار، أو اسحب نافذة PiP هنا'
-                              : 'Pick your Zoom, Google Meet, WhatsApp, or any call window to auto-fit inside this frame, or drag a PiP window here'}
+                              ? 'اربط نافذة زووم أو ميت أو واتساب داخل الإطار مع أزرار كتم الصوت وإيقاف الفيديو وإنهاء المكالمة وإعادة الانضمام'
+                              : 'Dock Zoom, Meet, WhatsApp, or paste an interactive call link here — with Mute, Video, Cut & Rejoin controls inside the frame'}
                           </p>
-                          <button
-                            type="button"
-                            onClick={startPipCapture}
-                            className="mt-4 inline-flex items-center gap-2 rounded-xl border border-[#C69C4B] bg-[#4A2E1B] px-4 py-2 text-xs font-extrabold text-[#E5C271] shadow-sm transition hover:bg-[#3D2716] cursor-pointer"
-                          >
-                            <MonitorPlay className="h-4 w-4" />
-                            <span>
-                              {isAr ? 'ربط نافذة المكالمة تلقائياً' : 'Connect Call Window (Auto-Fit)'}
-                            </span>
-                          </button>
+
+                          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                            <button
+                              type="button"
+                              onClick={startPipCapture}
+                              className="inline-flex items-center gap-2 rounded-xl border border-[#C69C4B] bg-[#4A2E1B] px-4 py-2 text-xs font-extrabold text-[#E5C271] shadow-sm transition hover:bg-[#3D2716] cursor-pointer"
+                            >
+                              <MonitorPlay className="h-4 w-4" />
+                              <span>
+                                {isAr ? 'ربط نافذة المكالمة تلقائياً' : 'Connect Call Window (Auto-Fit)'}
+                              </span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => setPipUrlMode((u) => !u)}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-[#C69C4B]/60 bg-white px-3.5 py-2 text-xs font-extrabold text-[#3D2716] shadow-xs transition hover:bg-[#FAF6EE] cursor-pointer"
+                            >
+                              <Link className="h-3.5 w-3.5 text-[#8C6422]" />
+                              <span>{isAr ? 'رابط مكالمة تفاعلي' : 'Interactive Call Link'}</span>
+                            </button>
+                          </div>
+
+                          {pipUrlMode && (
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                handleConnectEmbedCall();
+                              }}
+                              className="mt-3 flex w-full max-w-sm items-center gap-1.5 rounded-xl border border-[#C69C4B]/50 bg-white p-1.5 shadow-sm"
+                            >
+                              <input
+                                type="text"
+                                value={pipEmbedInput}
+                                onChange={(e) => setPipEmbedInput(e.target.value)}
+                                placeholder="https://meet.jit.si/your-room"
+                                className="min-w-0 flex-1 bg-transparent px-2 py-1 text-xs font-semibold text-[#3D2716] outline-none"
+                              />
+                              <button
+                                type="submit"
+                                className="shrink-0 rounded-lg bg-[#4A2E1B] px-3 py-1.5 text-[11px] font-extrabold text-[#E5C271] hover:bg-[#3D2716] cursor-pointer"
+                              >
+                                {isAr ? 'فتح' : 'Open'}
+                              </button>
+                            </form>
+                          )}
                         </div>
                       )}
                     </div>
@@ -3876,6 +4486,7 @@ const getTodayLocalDateStr = (): string => {
                     markedWords={markedWords}
                     highlightedQuestionVerseKey={highlightedQuestionVerseKey}
                     onWordClick={handleQuranWordClick}
+                    onAerabSelect={handleAerabSelect}
                     quranFullscreen={quranFullscreen}
                   />
                 ) : loadingPage ? (
@@ -3972,10 +4583,10 @@ const getTodayLocalDateStr = (): string => {
                               : 'hover:bg-[#C69C4B]/20 rounded-md px-0.5 transition-colors cursor-pointer';
                             if (mark) {
                               markStyle =
-                                mark.type === 'tanbeeh'
-                                  ? 'bg-yellow-200/90 text-yellow-950 ring-1 ring-yellow-500 rounded-md px-0.5 lg:px-1 cursor-pointer font-bold'
-                                  : 'bg-blue-100 text-blue-900 ring-1 ring-blue-500 rounded-md px-0.5 lg:px-1 cursor-pointer font-bold';
+                                'bg-stone-300/85 text-stone-900 ring-1 ring-stone-400 rounded-md px-0.5 lg:px-1 cursor-pointer font-bold';
                             }
+
+                            const hasAerabMarks = Boolean(mark?.aerabIndices?.length);
 
                             return (
                               <span
@@ -3983,10 +4594,34 @@ const getTodayLocalDateStr = (): string => {
                                 onClick={() =>
                                   handleQuranWordClick(item.ayah, item.wordIdx, item.text)
                                 }
-                                title="Click to mark mistake & add directly to Mistakes & Ahkaam list"
+                                onMouseEnter={(e) => {
+                                  cancelMisriHoverClose();
+                                  const rect = e.currentTarget.getBoundingClientRect();
+                                  setHoveredMisriWord({
+                                    wordKey,
+                                    ayah: item.ayah,
+                                    wordIdx: item.wordIdx,
+                                    text: item.text,
+                                    surah:
+                                      item.ayah.surah.englishName ||
+                                      `Surah ${item.ayah.surah.number}`,
+                                    ayahNum: item.ayah.numberInSurah,
+                                    x: Math.min(window.innerWidth - 130, Math.max(130, rect.left + rect.width / 2)),
+                                    y: rect.top,
+                                    bottomY: rect.bottom,
+                                  });
+                                }}
+                                onMouseLeave={scheduleMisriHoverClose}
+                                title="Hover to select Aerab or click to toggle mark"
                                 className={`tajweed-word inline-block ${markStyle}`}
                               >
-                                {item.tajweedHtml ? (
+                                {hasAerabMarks ? (
+                                  <MarkedArabicWord
+                                    text={item.text}
+                                    tajweedHtml={item.tajweedHtml}
+                                    aerabIndices={mark.aerabIndices}
+                                  />
+                                ) : item.tajweedHtml ? (
                                   <span dangerouslySetInnerHTML={{ __html: item.tajweedHtml }} />
                                 ) : (
                                   item.text
@@ -4060,24 +4695,49 @@ const getTodayLocalDateStr = (): string => {
                                   const mark = markedWords[wordKey];
                                   const countForRow = mark ? currentEval[mark.type] : 0;
 
-                                  // Highlight color by mistake type: Tanbeeh -> Yellow, Talqeen -> Blue
+                                  // Highlight marked word in grey with red-circled selected aerab
                                   let markStyle =
                                     'hover:bg-[#C69C4B]/20 rounded-md px-1 transition-colors cursor-pointer';
                                   if (mark) {
                                     markStyle =
-                                      mark.type === 'tanbeeh'
-                                        ? 'bg-yellow-200/90 text-yellow-950 ring-1 ring-yellow-500 rounded-md px-1.5 cursor-pointer font-bold'
-                                        : 'bg-blue-100 text-blue-900 ring-1 ring-blue-500 rounded-md px-1.5 cursor-pointer font-bold';
+                                      'bg-stone-300/85 text-stone-900 ring-1 ring-stone-400 rounded-md px-1.5 cursor-pointer font-bold';
                                   }
+
+                                  const hasAerabMarks = Boolean(mark?.aerabIndices?.length);
 
                                   return (
                                     <React.Fragment key={wordKey}>
                                       <span
                                         onClick={() => handleQuranWordClick(ayah, wIdx, word)}
-                                        title="Click to mark mistake & add directly to Mistakes & Ahkaam list"
+                                        onMouseEnter={(e) => {
+                                          cancelMisriHoverClose();
+                                          const rect = e.currentTarget.getBoundingClientRect();
+                                          setHoveredMisriWord({
+                                            wordKey,
+                                            ayah,
+                                            wordIdx: wIdx,
+                                            text: word,
+                                            surah:
+                                              ayah.surah.englishName ||
+                                              `Surah ${ayah.surah.number}`,
+                                            ayahNum: ayah.numberInSurah,
+                                            x: Math.min(window.innerWidth - 130, Math.max(130, rect.left + rect.width / 2)),
+                                            y: rect.top,
+                                            bottomY: rect.bottom,
+                                          });
+                                        }}
+                                        onMouseLeave={scheduleMisriHoverClose}
+                                        title="Hover to select Aerab or click to toggle mark"
                                         className={`inline-block ${markStyle}`}
                                       >
-                                        {word}
+                                        {hasAerabMarks ? (
+                                          <MarkedArabicWord
+                                            text={word}
+                                            aerabIndices={mark.aerabIndices}
+                                          />
+                                        ) : (
+                                          word
+                                        )}
                                       </span>{' '}
                                     </React.Fragment>
                                   );
@@ -4168,6 +4828,63 @@ const getTodayLocalDateStr = (): string => {
               </div>
             </div>
 
+            {/* Interactive Hovered Misri Word Aerab Selector Popover */}
+            {hoveredMisriWord && (() => {
+              const clusters = splitArabicAerabClusters(hoveredMisriWord.text);
+              const currentMark = markedWords[hoveredMisriWord.wordKey];
+              const showBelow = hoveredMisriWord.y < 120;
+              return (
+                <div
+                  onMouseEnter={cancelMisriHoverClose}
+                  onMouseLeave={scheduleMisriHoverClose}
+                  style={{
+                    left: `${hoveredMisriWord.x}px`,
+                    top: showBelow ? `${hoveredMisriWord.bottomY + 6}px` : `${hoveredMisriWord.y - 6}px`,
+                  }}
+                  className={`fixed z-[85] -translate-x-1/2 ${
+                    showBelow ? '' : '-translate-y-full'
+                  } flex flex-col items-center gap-1 rounded-2xl border-2 border-[#C69C4B] bg-[#FFFDF7]/98 px-2.5 py-2 shadow-2xl backdrop-blur-sm`}
+                >
+                  <div className="flex items-center gap-1.5 text-[10px] font-bold text-[#6E4D36]">
+                    <span>Select Aerab</span>
+                    <span className="text-[#C69C4B]">•</span>
+                    <span>
+                      {hoveredMisriWord.surah} : {hoveredMisriWord.ayahNum}
+                    </span>
+                  </div>
+                  <div dir="rtl" className="flex flex-wrap items-center justify-center gap-1">
+                    {clusters.map((cluster, cIdx) => {
+                      const isSelected = Boolean(currentMark?.aerabIndices?.includes(cIdx));
+                      return (
+                        <button
+                          key={`misri-aerab-${cIdx}`}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleAerabSelect(
+                              hoveredMisriWord.ayah,
+                              hoveredMisriWord.wordIdx,
+                              hoveredMisriWord.text,
+                              cIdx,
+                              cluster
+                            );
+                          }}
+                          style={{ fontFamily: "'Amiri Quran', 'Scheherazade New', 'Amiri', serif" }}
+                          className={`flex h-8 w-8 items-center justify-center rounded-full text-lg font-bold leading-none transition cursor-pointer ${
+                            isSelected
+                              ? 'border-[1.5px] border-red-600 bg-stone-200 text-stone-900 shadow-xs'
+                              : 'border border-[#C69C4B]/45 bg-white text-[#3D2716] hover:border-red-500 hover:bg-stone-100'
+                          }`}
+                        >
+                          {cluster}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* Restored Movable Floating PiP Video Window */}
             {quranFullscreen && pipStream && pipFloating && (
               <div
@@ -4211,7 +4928,7 @@ const getTodayLocalDateStr = (): string => {
                     </button>
                     <button
                       type="button"
-                      onClick={stopPipCapture}
+                      onClick={() => stopPipCapture(false)}
                       title={isAr ? 'إغلاق' : 'Disconnect'}
                       className="flex h-6 w-6 items-center justify-center rounded-md border border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100 cursor-pointer"
                     >

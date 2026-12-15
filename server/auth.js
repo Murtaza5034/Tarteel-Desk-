@@ -10,18 +10,33 @@ function getOrCreateSecret() {
     return process.env.HIFZ_JWT_SECRET;
   }
   if (fs.existsSync(SECRET_PATH)) {
-    return fs.readFileSync(SECRET_PATH, 'utf8').trim();
+    const existing = fs.readFileSync(SECRET_PATH, 'utf8').trim();
+    if (existing) return existing;
   }
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+  // Derive a deterministic persistent secret from stable environment/app identity
+  // so deploys and container restarts never invalidate existing teacher logins.
+  const seed =
+    process.env.RENDER_SERVICE_ID ||
+    process.env.DATABASE_URL ||
+    process.env.RENDER_EXTERNAL_HOSTNAME ||
+    'tarteel-desk-hifz-studio-persistent-secret-v1';
+  const secret = crypto
+    .createHmac('sha256', 'tarteel-desk-jwt-key-derivation-v1')
+    .update(String(seed))
+    .digest('hex');
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    fs.writeFileSync(SECRET_PATH, secret, { mode: 0o600 });
+  } catch {
+    // Ignore read-only filesystem errors; deterministic secret still works in memory
   }
-  const secret = crypto.randomBytes(48).toString('hex');
-  fs.writeFileSync(SECRET_PATH, secret, { mode: 0o600 });
   return secret;
 }
 
 const JWT_SECRET = getOrCreateSecret();
-const TOKEN_TTL_MS = 365 * 24 * 60 * 60 * 1000; // 365 days persistent session
+const TOKEN_TTL_MS = 10 * 365 * 24 * 60 * 60 * 1000; // 10-year persistent session until explicit logout
 
 export function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -135,23 +150,33 @@ export async function requireAuth(req, res, next) {
         const safeAcademy = String(decoded.academyName || '').trim();
         const safePhone = String(decoded.phone || '').trim();
 
-        await db.transaction(async (tx) => {
-          await tx.run(
-            `INSERT INTO teachers (id, full_name, academy_name, email, phone, password_hash, created_at, last_login_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-            [decoded.sub, safeName, safeAcademy, normalizedEmail, safePhone, fallbackHash, now, now]
-          );
-          await tx.run(
-            `INSERT INTO teacher_workspace (teacher_id, student_list_json, draft_state_json, updated_at)
-             VALUES (?, ?, ?, ?)`,
-            [decoded.sub, '[]', '{}', now]
-          );
-        });
+        try {
+          await db.transaction(async (tx) => {
+            await tx.run(
+              `INSERT INTO teachers (id, full_name, academy_name, email, phone, password_hash, created_at, last_login_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+              [decoded.sub, safeName, safeAcademy, normalizedEmail, safePhone, fallbackHash, now, now]
+            );
+            await tx.run(
+              `INSERT INTO teacher_workspace (teacher_id, student_list_json, draft_state_json, updated_at)
+               VALUES (?, ?, ?, ?)`,
+              [decoded.sub, '[]', '{}', now]
+            );
+          });
+        } catch {
+          // Concurrent boot requests (e.g. /api/auth/me + /api/workspace) may race to rehydrate;
+          // safely re-fetch the newly inserted teacher row below.
+        }
 
-        teacher = await db.get(
-          'SELECT id, full_name, academy_name, email, phone, created_at, last_login_at FROM teachers WHERE id = ?',
-          [decoded.sub]
-        );
+        teacher =
+          (await db.get(
+            'SELECT id, full_name, academy_name, email, phone, created_at, last_login_at FROM teachers WHERE id = ?',
+            [decoded.sub]
+          )) ||
+          (await db.get(
+            'SELECT id, full_name, academy_name, email, phone, created_at, last_login_at FROM teachers WHERE LOWER(email) = LOWER(?)',
+            [normalizedEmail]
+          ));
       }
     }
 

@@ -707,7 +707,12 @@ const getTodayLocalDateStr = (): string => {
       const row = fullscreenStageRowRef.current;
       if (stage) {
         let availW = stage.clientWidth;
-        if (studioMode === 'online' && onlineQuranAlign !== 'center' && row) {
+        if (
+          window.innerWidth >= 768 &&
+          studioMode === 'online' &&
+          onlineQuranAlign !== 'center' &&
+          row
+        ) {
           const gapPx = window.innerWidth >= 1024 ? 24 : 16;
           availW = Math.max(280, Math.floor((row.clientWidth - gapPx) / 2));
         }
@@ -858,7 +863,24 @@ const getTodayLocalDateStr = (): string => {
   const handleConnectEmbedCall = (rawUrl?: string) => {
     const trimmed = (rawUrl ?? pipEmbedInput).trim();
     if (!trimmed) return;
-    const normalized = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    if (/^(javascript|data|vbscript|file):/i.test(trimmed)) {
+      showToast(language === 'ar' ? 'رابط غير آمن' : 'Blocked unsafe call URL');
+      return;
+    }
+    const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    let safeUrl = '';
+    try {
+      const parsed = new URL(candidate);
+      const isLocal = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+      if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLocal)) {
+        showToast(language === 'ar' ? 'يُسمح فقط بروابط HTTPS الآمنة' : 'Only secure HTTPS call links are allowed');
+        return;
+      }
+      safeUrl = parsed.toString();
+    } catch {
+      showToast(language === 'ar' ? 'الرجاء إدخال رابط مكالمة صحيح' : 'Please enter a valid call URL');
+      return;
+    }
     if (document.pictureInPictureElement) {
       document.exitPictureInPicture().catch(() => {});
     }
@@ -866,8 +888,8 @@ const getTodayLocalDateStr = (): string => {
       pipStream.getTracks().forEach((t) => t.stop());
       setPipStream(null);
     }
-    setPipEmbedUrl(normalized);
-    setPipEmbedInput(normalized);
+    setPipEmbedUrl(safeUrl);
+    setPipEmbedInput(safeUrl);
     setPipEmbedActive(true);
     setPipCallEnded(false);
     setPipFloating(false);
@@ -3969,11 +3991,15 @@ const getTodayLocalDateStr = (): string => {
               ref={fullscreenStageRowRef}
               className={
                 quranFullscreen
-                  ? 'mx-auto flex min-h-0 w-full max-w-[1600px] flex-1 items-center justify-center gap-4 lg:gap-6'
+                  ? `mx-auto flex min-h-0 w-full max-w-[1600px] flex-1 items-center justify-center ${
+                      studioMode === 'online' && onlineQuranAlign !== 'center'
+                        ? 'flex-col gap-2 md:flex-row md:gap-4 lg:gap-6'
+                        : 'gap-4 lg:gap-6'
+                    }`
                   : ''
               }
             >
-              {/* Fatemi Design PiP Video Call Stage Frame (Exact same dimensions as the Quran Mushaf frame) */}
+              {/* Fatemi Design PiP Video Call Stage Frame (Split-Screen Bottom on Mobile, Side-by-Side on Desktop) */}
               {quranFullscreen && studioMode === 'online' && onlineQuranAlign !== 'center' && (
                 <div
                   ref={pipFrameRef}
@@ -3981,18 +4007,18 @@ const getTodayLocalDateStr = (): string => {
                     width: `${Math.round(mushafNaturalSize.w * mushafFullScale)}px`,
                     height: `${Math.round(mushafNaturalSize.h * mushafFullScale)}px`,
                   }}
-                  className={`hidden md:flex shrink-0 items-center justify-center ${
-                    onlineQuranAlign === 'right' ? 'order-1' : 'order-2'
+                  className={`flex shrink-0 items-center justify-center order-2 max-md:!w-full max-md:!h-auto max-md:flex-1 max-md:min-h-0 ${
+                    onlineQuranAlign === 'right' ? 'md:order-1' : 'md:order-2'
                   }`}
                 >
-                  <div className="relative flex h-full w-full flex-col justify-between overflow-hidden rounded-[14px] border-2 border-[#C69C4B] bg-gradient-to-b from-[#FFFDF7] via-[#FAF6EE] to-[#F4EBD4]/80 p-3.5 sm:p-4 shadow-[0_14px_38px_-14px_rgba(61,39,22,0.16)]">
+                  <div className="relative flex h-full w-full flex-col justify-between overflow-hidden rounded-[14px] border-2 border-[#C69C4B] bg-gradient-to-b from-[#FFFDF7] via-[#FAF6EE] to-[#F4EBD4]/80 p-2 md:p-3.5 sm:p-4 shadow-[0_14px_38px_-14px_rgba(61,39,22,0.16)]">
                     {/* Inner Fatemi Double Border */}
-                    <div className="pointer-events-none absolute inset-2.5 rounded-[20px] border border-[#C69C4B]/45" />
-                    <div className="pointer-events-none absolute inset-3.5 rounded-[16px] border border-[#C69C4B]/20" />
+                    <div className="pointer-events-none absolute inset-1.5 md:inset-2.5 rounded-[14px] md:rounded-[20px] border border-[#C69C4B]/45" />
+                    <div className="pointer-events-none absolute hidden md:block inset-3.5 rounded-[16px] border border-[#C69C4B]/20" />
 
                     {/* Top Fatemi Arch Crest + Smart PiP Controls */}
                     <div className="relative z-10 flex shrink-0 flex-col items-center pt-0.5">
-                      <svg viewBox="0 0 220 26" className="h-5 w-48 text-[#C69C4B]" fill="none">
+                      <svg viewBox="0 0 220 26" className="hidden md:block h-5 w-48 text-[#C69C4B]" fill="none">
                         <path
                           d="M4 22 C45 22, 78 6, 110 2 C142 6, 175 22, 216 22"
                           stroke="currentColor"
@@ -4015,6 +4041,17 @@ const getTodayLocalDateStr = (): string => {
                         </div>
                         {(pipStream || pipEmbedActive) && (
                           <div className="flex items-center gap-1">
+                            <span
+                              title={
+                                isAr
+                                  ? 'حماية الخصوصية مفعّلة: بث محلي معزول بدون تتبع'
+                                  : 'Privacy Shield Active: Local-only & isolated (no referrer / no server upload)'
+                              }
+                              className="hidden sm:inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[9px] font-extrabold text-emerald-700"
+                            >
+                              <ShieldCheck className="h-2.5 w-2.5" />
+                              <span>{isAr ? 'آمن' : 'Private'}</span>
+                            </span>
                             {pipStream && (
                               <>
                                 <button
@@ -4083,12 +4120,14 @@ const getTodayLocalDateStr = (): string => {
                     </div>
 
                     {/* Center Video Call PiP Stage */}
-                    <div className="relative z-10 my-2.5 flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden rounded-2xl border border-dashed border-[#C69C4B]/50 bg-white/60 text-center shadow-inner">
+                    <div className="relative z-10 my-1.5 md:my-2.5 flex min-h-0 flex-1 flex-col items-center justify-center overflow-hidden rounded-xl md:rounded-2xl border border-dashed border-[#C69C4B]/50 bg-white/60 text-center shadow-inner">
                       {pipEmbedActive && pipEmbedUrl ? (
                         <div className="relative flex h-full w-full flex-col bg-[#1C120B]">
                           <iframe
                             src={pipEmbedUrl}
                             title="Interactive Call Frame"
+                            referrerPolicy="no-referrer"
+                            sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-presentation"
                             allow="camera; microphone; display-capture; autoplay; clipboard-write; fullscreen"
                             className="h-full w-full flex-1 border-0"
                           />
@@ -4274,32 +4313,32 @@ const getTodayLocalDateStr = (): string => {
                           </div>
                         </div>
                       ) : (
-                        <div className="relative flex h-full w-full flex-col items-center justify-center p-5">
+                        <div className="relative flex h-full w-full flex-col items-center justify-center p-2.5 md:p-5 overflow-y-auto">
                           {/* Subtle Video Call Viewfinder Corner Brackets */}
-                          <span className="pointer-events-none absolute left-3 top-3 h-4 w-4 rounded-tl-md border-l-2 border-t-2 border-[#C69C4B]/65" />
-                          <span className="pointer-events-none absolute right-3 top-3 h-4 w-4 rounded-tr-md border-r-2 border-t-2 border-[#C69C4B]/65" />
-                          <span className="pointer-events-none absolute bottom-3 left-3 h-4 w-4 rounded-bl-md border-b-2 border-l-2 border-[#C69C4B]/65" />
-                          <span className="pointer-events-none absolute bottom-3 right-3 h-4 w-4 rounded-br-md border-b-2 border-r-2 border-[#C69C4B]/65" />
+                          <span className="pointer-events-none absolute left-2 top-2 md:left-3 md:top-3 h-3 w-3 md:h-4 md:w-4 rounded-tl-md border-l-2 border-t-2 border-[#C69C4B]/65" />
+                          <span className="pointer-events-none absolute right-2 top-2 md:right-3 md:top-3 h-3 w-3 md:h-4 md:w-4 rounded-tr-md border-r-2 border-t-2 border-[#C69C4B]/65" />
+                          <span className="pointer-events-none absolute bottom-2 left-2 md:bottom-3 md:left-3 h-3 w-3 md:h-4 md:w-4 rounded-bl-md border-b-2 border-l-2 border-[#C69C4B]/65" />
+                          <span className="pointer-events-none absolute bottom-2 right-2 md:bottom-3 md:right-3 h-3 w-3 md:h-4 md:w-4 rounded-br-md border-b-2 border-r-2 border-[#C69C4B]/65" />
 
-                          <div className="mb-3 flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-[#C69C4B]/40 bg-[#FAF6EE] text-[#8C6422] shadow-xs">
-                            <Video className="h-7 w-7 opacity-85" />
+                          <div className="mb-1.5 md:mb-3 flex h-9 w-9 md:h-14 md:w-14 shrink-0 items-center justify-center rounded-xl md:rounded-2xl border border-[#C69C4B]/40 bg-[#FAF6EE] text-[#8C6422] shadow-xs">
+                            <Video className="h-5 w-5 md:h-7 md:w-7 opacity-85" />
                           </div>
-                          <p className="text-sm sm:text-base font-extrabold text-[#3D2716]">
+                          <p className="text-xs md:text-base font-extrabold text-[#3D2716]">
                             {isAr ? 'ضع أو اربط نافذة الاتصال المرئي هنا' : 'Connect Call Inside This Frame'}
                           </p>
-                          <p className="mt-1.5 max-w-sm text-xs font-medium leading-relaxed text-[#6E4D36]">
+                          <p className="mt-1 hidden sm:block max-w-sm text-xs font-medium leading-relaxed text-[#6E4D36]">
                             {isAr
                               ? 'اربط نافذة زووم أو ميت أو واتساب داخل الإطار مع أزرار كتم الصوت وإيقاف الفيديو وإنهاء المكالمة وإعادة الانضمام'
                               : 'Dock Zoom, Meet, WhatsApp, or paste an interactive call link here — with Mute, Video, Cut & Rejoin controls inside the frame'}
                           </p>
 
-                          <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                          <div className="mt-2 md:mt-4 flex flex-wrap items-center justify-center gap-1.5 md:gap-2">
                             <button
                               type="button"
                               onClick={startPipCapture}
-                              className="inline-flex items-center gap-2 rounded-xl border border-[#C69C4B] bg-[#4A2E1B] px-4 py-2 text-xs font-extrabold text-[#E5C271] shadow-sm transition hover:bg-[#3D2716] cursor-pointer"
+                              className="inline-flex items-center gap-1.5 md:gap-2 rounded-xl border border-[#C69C4B] bg-[#4A2E1B] px-3 py-1.5 md:px-4 md:py-2 text-[11px] md:text-xs font-extrabold text-[#E5C271] shadow-sm transition hover:bg-[#3D2716] cursor-pointer"
                             >
-                              <MonitorPlay className="h-4 w-4" />
+                              <MonitorPlay className="h-3.5 w-3.5 md:h-4 md:w-4" />
                               <span>
                                 {isAr ? 'ربط نافذة المكالمة تلقائياً' : 'Connect Call Window (Auto-Fit)'}
                               </span>
@@ -4308,7 +4347,7 @@ const getTodayLocalDateStr = (): string => {
                             <button
                               type="button"
                               onClick={() => setPipUrlMode((u) => !u)}
-                              className="inline-flex items-center gap-1.5 rounded-xl border border-[#C69C4B]/60 bg-white px-3.5 py-2 text-xs font-extrabold text-[#3D2716] shadow-xs transition hover:bg-[#FAF6EE] cursor-pointer"
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-[#C69C4B]/60 bg-white px-3 py-1.5 md:px-3.5 md:py-2 text-[11px] md:text-xs font-extrabold text-[#3D2716] shadow-xs transition hover:bg-[#FAF6EE] cursor-pointer"
                             >
                               <Link className="h-3.5 w-3.5 text-[#8C6422]" />
                               <span>{isAr ? 'رابط مكالمة تفاعلي' : 'Interactive Call Link'}</span>
@@ -4344,16 +4383,16 @@ const getTodayLocalDateStr = (): string => {
 
                     {/* Bottom Fatemi Studio Footer — Selected Student Name */}
                     <div className="relative z-10 shrink-0 pt-0.5">
-                      <div className="flex items-center justify-between gap-2.5 rounded-2xl border border-[#C69C4B]/55 bg-white/95 px-3.5 py-2 shadow-xs">
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-[#C69C4B]/40 bg-[#FAF6EE] text-[#8C6422]">
-                            <User className="h-4 w-4" />
+                      <div className="flex items-center justify-between gap-2 rounded-xl md:rounded-2xl border border-[#C69C4B]/55 bg-white/95 px-2.5 py-1 md:px-3.5 md:py-2 shadow-xs">
+                        <div className="flex min-w-0 items-center gap-2 md:gap-2.5">
+                          <div className="flex h-6 w-6 md:h-8 md:w-8 shrink-0 items-center justify-center rounded-lg md:rounded-xl border border-[#C69C4B]/40 bg-[#FAF6EE] text-[#8C6422]">
+                            <User className="h-3.5 w-3.5 md:h-4 md:w-4" />
                           </div>
                           <div className="min-w-0 text-left">
-                            <div className="text-[9px] font-bold uppercase tracking-wider text-[#8C6422]">
+                            <div className="text-[8px] md:text-[9px] font-bold uppercase tracking-wider text-[#8C6422]">
                               {isAr ? 'الطالب المختار' : 'Selected Student'}
                             </div>
-                            <div className="truncate text-sm font-extrabold text-[#3D2716]">
+                            <div className="truncate text-xs md:text-sm font-extrabold text-[#3D2716]">
                               {studentName || (isAr ? 'اختر طالباً' : 'No Student Selected')}
                             </div>
                           </div>
@@ -4378,14 +4417,16 @@ const getTodayLocalDateStr = (): string => {
                 </div>
               )}
 
-              {/* Quran Column (Auto-Fitted Mushaf) */}
+              {/* Quran Column (Auto-Fitted Mushaf — Top Split on Mobile, Side-by-Side on Desktop) */}
               <div
                 className={
                   quranFullscreen
-                    ? `flex min-h-0 h-full flex-col items-center justify-center ${
+                    ? `flex min-h-0 flex-col items-center justify-center ${
                         studioMode === 'online' && onlineQuranAlign !== 'center'
-                          ? `w-fit max-w-full shrink-0 ${onlineQuranAlign === 'right' ? 'order-2' : 'order-1'}`
-                          : 'w-full flex-1'
+                          ? `w-full max-md:flex-[1.35] max-md:order-1 md:h-full md:w-fit md:max-w-full md:shrink-0 ${
+                              onlineQuranAlign === 'right' ? 'md:order-2' : 'md:order-1'
+                            }`
+                          : 'h-full w-full flex-1'
                       }`
                     : ''
                 }

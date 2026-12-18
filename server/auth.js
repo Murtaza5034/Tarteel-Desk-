@@ -36,22 +36,124 @@ function getOrCreateSecret() {
 }
 
 const JWT_SECRET = getOrCreateSecret();
+const PASSWORD_PEPPER = crypto
+  .createHmac('sha256', process.env.HIFZ_PASSWORD_PEPPER || JWT_SECRET)
+  .update('tarteel-desk-password-pepper-v2')
+  .digest();
 const TOKEN_TTL_MS = 10 * 365 * 24 * 60 * 60 * 1000; // 10-year persistent session until explicit logout
 
+const SCRYPT_V2_PARAMS = { N: 16384, r: 8, p: 1, maxmem: 32 * 1024 * 1024 };
+
+const COMMON_WEAK_PASSWORDS = new Set([
+  'password',
+  'password1',
+  'password123',
+  '12345678',
+  '123456789',
+  '1234567890',
+  'qwerty123',
+  'qwertyuiop',
+  'admin123',
+  'letmein1',
+  'welcome1',
+  'iloveyou',
+  'abc12345',
+  'pass@123',
+  'p@ssword1',
+]);
+
+export function validatePasswordStrength(password, context = {}) {
+  const pwd = String(password || '').normalize('NFKC');
+  if (pwd.length < 8) {
+    return { valid: false, error: 'Password must be at least 8 characters long.' };
+  }
+  if (pwd.length > 128) {
+    return { valid: false, error: 'Password must be 128 characters or fewer.' };
+  }
+  if (!/[a-z]/.test(pwd)) {
+    return { valid: false, error: 'Password must include at least one lowercase letter (a–z).' };
+  }
+  if (!/[A-Z]/.test(pwd)) {
+    return { valid: false, error: 'Password must include at least one uppercase letter (A–Z).' };
+  }
+  if (!/[0-9]/.test(pwd)) {
+    return { valid: false, error: 'Password must include at least one number (0–9).' };
+  }
+  if (!/[^A-Za-z0-9]/.test(pwd)) {
+    return { valid: false, error: 'Password must include at least one special character (e.g. !@#$%^&*).' };
+  }
+  const lower = pwd.toLowerCase();
+  if (COMMON_WEAK_PASSWORDS.has(lower)) {
+    return { valid: false, error: 'This password is too common. Please choose a stronger password.' };
+  }
+  const emailLocal = String(context.email || '').split('@')[0]?.trim().toLowerCase();
+  if (emailLocal && emailLocal.length >= 4 && lower.includes(emailLocal)) {
+    return { valid: false, error: 'Password cannot contain your email username.' };
+  }
+  return { valid: true };
+}
+
+function pepperPassword(password) {
+  const normalized = String(password || '').normalize('NFKC');
+  return crypto.createHmac('sha256', PASSWORD_PEPPER).update(normalized).digest();
+}
+
 export function hashPassword(password) {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
-  return `${salt}:${derived}`;
+  const salt = crypto.randomBytes(32).toString('hex');
+  const { N, r, p, maxmem } = SCRYPT_V2_PARAMS;
+  const derived = crypto
+    .scryptSync(pepperPassword(password), salt, 64, { N, r, p, maxmem })
+    .toString('hex');
+  return `scrypt$v2$${N}$${r}$${p}$${salt}$${derived}`;
+}
+
+export function needsPasswordRehash(storedHash) {
+  return !String(storedHash || '').startsWith('scrypt$v2$');
 }
 
 export function verifyPassword(password, storedHash) {
-  const parts = String(storedHash).split(':');
-  if (parts.length !== 2) return false;
-  const [salt, expectedHex] = parts;
-  const derivedBuf = crypto.scryptSync(password, salt, 64);
-  const expectedBuf = Buffer.from(expectedHex, 'hex');
-  if (derivedBuf.length !== expectedBuf.length) return false;
-  return crypto.timingSafeEqual(derivedBuf, expectedBuf);
+  try {
+    const raw = String(storedHash || '');
+    if (raw.startsWith('scrypt$v2$')) {
+      const parts = raw.split('$');
+      if (parts.length !== 7) return false;
+      const N = Number(parts[2]);
+      const r = Number(parts[3]);
+      const p = Number(parts[4]);
+      const salt = parts[5];
+      const expectedHex = parts[6];
+      if (!Number.isInteger(N) || !Number.isInteger(r) || !Number.isInteger(p) || !salt || !expectedHex) {
+        return false;
+      }
+      const derivedBuf = crypto.scryptSync(pepperPassword(password), salt, 64, {
+        N,
+        r,
+        p,
+        maxmem: 64 * 1024 * 1024,
+      });
+      const expectedBuf = Buffer.from(expectedHex, 'hex');
+      if (derivedBuf.length !== expectedBuf.length) return false;
+      return crypto.timingSafeEqual(derivedBuf, expectedBuf);
+    }
+
+    // Legacy v1 format: `${salt}:${derivedHex}`
+    const parts = raw.split(':');
+    if (parts.length !== 2) return false;
+    const [salt, expectedHex] = parts;
+    const derivedBuf = crypto.scryptSync(String(password || ''), salt, 64);
+    const expectedBuf = Buffer.from(expectedHex, 'hex');
+    if (derivedBuf.length !== expectedBuf.length) return false;
+    return crypto.timingSafeEqual(derivedBuf, expectedBuf);
+  } catch {
+    return false;
+  }
+}
+
+export function hashOtpSecure(otp) {
+  return crypto
+    .createHmac('sha256', JWT_SECRET)
+    .update(`otp-v2:${String(otp || '').trim()}`)
+    .digest('hex');
 }
 
 function base64UrlEncode(input) {
@@ -116,15 +218,66 @@ export function verifyToken(token) {
   }
 }
 
+function parseCookies(cookieHeader) {
+  const out = {};
+  if (!cookieHeader) return out;
+  for (const part of String(cookieHeader).split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    const val = part.slice(idx + 1).trim();
+    if (key) {
+      try {
+        out[key] = decodeURIComponent(val);
+      } catch {
+        out[key] = val;
+      }
+    }
+  }
+  return out;
+}
+
+export const SESSION_COOKIE_NAME = 'td_session';
+
+export function setSessionCookie(res, token) {
+  const maxAgeSec = Math.floor(TOKEN_TTL_MS / 1000);
+  const isProd = process.env.NODE_ENV === 'production';
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    `Max-Age=${maxAgeSec}`,
+    'HttpOnly',
+    'SameSite=Lax',
+  ];
+  if (isProd) parts.push('Secure');
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+export function clearSessionCookie(res) {
+  const isProd = process.env.NODE_ENV === 'production';
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'Max-Age=0',
+    'HttpOnly',
+    'SameSite=Lax',
+  ];
+  if (isProd) parts.push('Secure');
+  res.append('Set-Cookie', parts.join('; '));
+}
+
 export async function requireAuth(req, res, next) {
   try {
     const authHeader = req.headers.authorization || '';
     const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
-    if (!bearerToken) {
+    const cookies = parseCookies(req.headers.cookie);
+    const cookieToken = cookies[SESSION_COOKIE_NAME] || null;
+    const token = bearerToken || cookieToken;
+    if (!token) {
       return res.status(401).json({ error: 'Authentication required. Please sign in.' });
     }
 
-    const decoded = verifyToken(bearerToken);
+    const decoded = verifyToken(token);
     if (!decoded || !decoded.sub) {
       return res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
     }

@@ -5,7 +5,18 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
 import { db, initDb, DB_PATH, DB_MODE } from './db.js';
-import { hashPassword, verifyPassword, signToken, verifyToken, requireAuth } from './auth.js';
+import {
+  hashPassword,
+  verifyPassword,
+  needsPasswordRehash,
+  validatePasswordStrength,
+  hashOtpSecure,
+  signToken,
+  verifyToken,
+  setSessionCookie,
+  clearSessionCookie,
+  requireAuth,
+} from './auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DIST_DIR = path.resolve(__dirname, '..', 'dist');
@@ -14,8 +25,63 @@ const PORT = Number(process.env.PORT || 3001);
 const DEFAULT_STUDENTS = [];
 
 const app = express();
-app.use(cors());
+app.set('trust proxy', 1);
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'geolocation=(), payment=()');
+  next();
+});
+app.use(cors({ origin: true, credentials: true }));
 app.use(express.json({ limit: '5mb' }));
+
+// Security Wall: In-memory brute-force & rate-limit guard
+const authAttempts = new Map();
+const AUTH_WINDOW_MS = 15 * 60 * 1000;
+const MAX_AUTH_FAILURES = 5;
+
+function getClientIp(req) {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim()) {
+    return fwd.split(',')[0].trim();
+  }
+  return req.ip || req.socket?.remoteAddress || 'unknown';
+}
+
+function checkRateWall(bucketKey) {
+  const now = Date.now();
+  const entry = authAttempts.get(bucketKey);
+  if (!entry) return { blocked: false, remaining: MAX_AUTH_FAILURES };
+  if (entry.lockedUntil && entry.lockedUntil > now) {
+    const retryAfterSec = Math.ceil((entry.lockedUntil - now) / 1000);
+    return { blocked: true, retryAfterSec };
+  }
+  if (now - entry.firstAt > AUTH_WINDOW_MS) {
+    authAttempts.delete(bucketKey);
+    return { blocked: false, remaining: MAX_AUTH_FAILURES };
+  }
+  return { blocked: false, remaining: Math.max(0, MAX_AUTH_FAILURES - entry.count) };
+}
+
+function recordRateFailure(bucketKey) {
+  const now = Date.now();
+  const entry = authAttempts.get(bucketKey);
+  if (!entry || now - entry.firstAt > AUTH_WINDOW_MS) {
+    authAttempts.set(bucketKey, { count: 1, firstAt: now, lockedUntil: 0 });
+    return { count: 1, locked: false, remaining: MAX_AUTH_FAILURES - 1 };
+  }
+  entry.count += 1;
+  if (entry.count >= MAX_AUTH_FAILURES) {
+    entry.lockedUntil = now + AUTH_WINDOW_MS;
+    return { count: entry.count, locked: true, remaining: 0, retryAfterSec: Math.ceil(AUTH_WINDOW_MS / 1000) };
+  }
+  return { count: entry.count, locked: false, remaining: MAX_AUTH_FAILURES - entry.count };
+}
+
+function clearRateWall(bucketKey) {
+  authAttempts.delete(bucketKey);
+}
 
 function formatTeacher(row) {
   return {
@@ -35,7 +101,14 @@ function normalizePhone(raw) {
 }
 
 function hashOtp(otp) {
-  return crypto.createHash('sha256').update(String(otp)).digest('hex');
+  return hashOtpSecure(otp);
+}
+
+function timingSafeHexEqual(a, b) {
+  const bufA = Buffer.from(String(a || ''), 'hex');
+  const bufB = Buffer.from(String(b || ''), 'hex');
+  if (bufA.length === 0 || bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
 }
 
 async function findTeacherByPhone(rawPhone) {
@@ -157,8 +230,9 @@ app.post('/api/auth/register', async (req, res) => {
     if (phone && phone.replace(/\D/g, '').length < 7) {
       return res.status(400).json({ error: 'Please enter a valid phone number.' });
     }
-    if (password.length < 6) {
-      return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
+    const pwdCheck = validatePasswordStrength(password, { email, fullName });
+    if (!pwdCheck.valid) {
+      return res.status(400).json({ error: pwdCheck.error });
     }
 
     const existing = await db.get('SELECT id FROM teachers WHERE LOWER(email) = LOWER(?)', [email]);
@@ -202,6 +276,7 @@ app.post('/api/auth/register', async (req, res) => {
       academyName: teacher.academy_name || '',
       phone: teacher.phone || '',
     });
+    setSessionCookie(res, token);
     res.status(201).json({ token, teacher: formatTeacher(teacher) });
   } catch (err) {
     console.error('Register error:', err);
@@ -219,18 +294,47 @@ app.post('/api/auth/login', async (req, res) => {
       return res.status(400).json({ error: 'Email and password are required.' });
     }
 
+    const wallKey = `login:${getClientIp(req)}:${email}`;
+    const wall = checkRateWall(wallKey);
+    if (wall.blocked) {
+      res.setHeader('Retry-After', String(wall.retryAfterSec));
+      const mins = Math.ceil(wall.retryAfterSec / 60);
+      return res.status(429).json({
+        error: `Security lock active after too many failed attempts. Try again in ${mins} minute(s).`,
+      });
+    }
+
     const teacher = await db.get('SELECT * FROM teachers WHERE LOWER(email) = LOWER(?)', [email]);
     if (!teacher) {
+      recordRateFailure(wallKey);
       return res.status(401).json({
         error: 'No account found for this email. Please switch to "Create Account" to register.',
       });
     }
     if (!verifyPassword(password, teacher.password_hash)) {
-      return res.status(401).json({ error: 'Incorrect password. Please try again.' });
+      const fail = recordRateFailure(wallKey);
+      if (fail.locked) {
+        return res.status(429).json({
+          error: 'Too many incorrect password attempts. Account sign-in temporarily locked for 15 minutes.',
+        });
+      }
+      return res.status(401).json({
+        error: `Incorrect password. ${fail.remaining} attempt(s) remaining before temporary security lock.`,
+      });
     }
 
+    clearRateWall(wallKey);
     const now = new Date().toISOString();
-    await db.run('UPDATE teachers SET last_login_at = ? WHERE id = ?', [now, teacher.id]);
+    if (needsPasswordRehash(teacher.password_hash)) {
+      const upgradedHash = hashPassword(password);
+      await db.run('UPDATE teachers SET password_hash = ?, last_login_at = ? WHERE id = ?', [
+        upgradedHash,
+        now,
+        teacher.id,
+      ]);
+    } else {
+      await db.run('UPDATE teachers SET last_login_at = ? WHERE id = ?', [now, teacher.id]);
+    }
 
     const token = signToken({
       sub: teacher.id,
@@ -239,6 +343,7 @@ app.post('/api/auth/login', async (req, res) => {
       academyName: teacher.academy_name || '',
       phone: teacher.phone || '',
     });
+    setSessionCookie(res, token);
     res.json({
       token,
       teacher: formatTeacher({ ...teacher, last_login_at: now }),
@@ -249,7 +354,7 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
-// Get current authenticated teacher (sliding token refresh)
+// Get current authenticated teacher (sliding token + cookie refresh)
 app.get('/api/auth/me', requireAuth, (req, res) => {
   const refreshedToken = signToken({
     sub: req.teacher.id,
@@ -258,7 +363,14 @@ app.get('/api/auth/me', requireAuth, (req, res) => {
     academyName: req.teacher.academy_name || '',
     phone: req.teacher.phone || '',
   });
+  setSessionCookie(res, refreshedToken);
   res.json({ token: refreshedToken, teacher: formatTeacher(req.teacher) });
+});
+
+// Explicit sign-out: clear HttpOnly session cookie
+app.post('/api/auth/logout', (_req, res) => {
+  clearSessionCookie(res);
+  res.json({ ok: true });
 });
 
 // Update teacher's recovery phone number
@@ -288,6 +400,16 @@ app.post('/api/auth/forgot-password', async (req, res) => {
     if (normalized.replace(/\D/g, '').length < 7) {
       return res.status(400).json({ error: 'Please enter a valid phone number.' });
     }
+
+    const otpReqKey = `otp-req:${getClientIp(req)}:${normalized}`;
+    const otpReqWall = checkRateWall(otpReqKey);
+    if (otpReqWall.blocked) {
+      res.setHeader('Retry-After', String(otpReqWall.retryAfterSec));
+      return res.status(429).json({
+        error: 'Too many OTP requests. Please wait a few minutes before requesting another code.',
+      });
+    }
+    recordRateFailure(otpReqKey);
 
     const teacher = await findTeacherByPhone(normalized);
     if (!teacher) {
@@ -331,8 +453,18 @@ app.post('/api/auth/verify-otp', async (req, res) => {
       return res.status(400).json({ error: 'Please enter the 6-digit OTP.' });
     }
 
+    const otpVerifyKey = `otp-verify:${getClientIp(req)}:${normalizePhone(rawPhone)}`;
+    const otpWall = checkRateWall(otpVerifyKey);
+    if (otpWall.blocked) {
+      res.setHeader('Retry-After', String(otpWall.retryAfterSec));
+      return res.status(429).json({
+        error: 'Too many invalid OTP attempts. Please wait 15 minutes and request a new OTP.',
+      });
+    }
+
     const teacher = await findTeacherByPhone(rawPhone);
     if (!teacher) {
+      recordRateFailure(otpVerifyKey);
       return res.status(404).json({ error: 'No account found for this phone number.' });
     }
 
@@ -350,9 +482,19 @@ app.post('/api/auth/verify-otp', async (req, res) => {
     if (new Date(latestOtp.expires_at).getTime() < Date.now()) {
       return res.status(400).json({ error: 'This OTP has expired. Please request a new OTP.' });
     }
-    if (latestOtp.otp_hash !== hashOtp(otp)) {
-      return res.status(400).json({ error: 'Invalid OTP code. Please check and try again.' });
+    if (!timingSafeHexEqual(latestOtp.otp_hash, hashOtp(otp))) {
+      const fail = recordRateFailure(otpVerifyKey);
+      if (fail.locked) {
+        await db.run('UPDATE password_reset_otps SET used = 1 WHERE id = ?', [latestOtp.id]);
+        return res.status(429).json({
+          error: 'Too many incorrect OTP attempts. This OTP has been invalidated for security.',
+        });
+      }
+      return res.status(400).json({
+        error: `Invalid OTP code. ${fail.remaining} attempt(s) remaining.`,
+      });
     }
+    clearRateWall(otpVerifyKey);
 
     const resetToken = signToken({
       sub: teacher.id,
@@ -372,8 +514,9 @@ app.post('/api/auth/reset-password', async (req, res) => {
   try {
     const resetToken = String(req.body?.resetToken || '');
     const newPassword = String(req.body?.newPassword || '');
-    if (newPassword.length < 6) {
-      return res.status(400).json({ error: 'New password must be at least 6 characters long.' });
+    const pwdCheck = validatePasswordStrength(newPassword);
+    if (!pwdCheck.valid) {
+      return res.status(400).json({ error: pwdCheck.error });
     }
 
     const decoded = verifyToken(resetToken);

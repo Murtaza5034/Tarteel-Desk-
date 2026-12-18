@@ -76,11 +76,6 @@ export default function App() {
 
   useEffect(() => {
     const token = getStoredToken();
-    if (!token) {
-      setBooting(false);
-      return;
-    }
-
     // Immediately show cached session if available while verifying/refreshing in background
     const cached = readCachedSession();
     if (cached) {
@@ -91,8 +86,10 @@ export default function App() {
 
     let cancelled = false;
     (async () => {
-      const maxAttempts = 3;
-      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      // Even if localStorage/backup cookie is empty, still check /api/auth/me once
+      // because the server-side HttpOnly td_session cookie may still be valid.
+      const retryDelays = token || cached ? [1500, 3000, 5000, 7000] : [0];
+      for (let attempt = 0; attempt < retryDelays.length; attempt++) {
         try {
           const [meRes, ws] = await Promise.all([api.me(), api.getWorkspace()]);
           if (cancelled) return;
@@ -105,7 +102,7 @@ export default function App() {
           break;
         } catch (err: any) {
           if (cancelled) return;
-          // Only log out when server explicitly rejects the token with 401
+          // Only log out when server explicitly rejects the session with 401
           if (err?.status === 401) {
             setStoredToken(null);
             writeCachedSession(null, null);
@@ -113,9 +110,10 @@ export default function App() {
             setWorkspace(null);
             break;
           }
-          // Transient Render cold-start / deploy / network error -> retry briefly, keep session intact
-          if (attempt < maxAttempts) {
-            await new Promise((r) => setTimeout(r, 1500));
+          // Transient Render cold-start / deploy / network error -> retry with backoff, keep session intact
+          const delay = retryDelays[attempt];
+          if (attempt < retryDelays.length - 1 && delay > 0) {
+            await new Promise((r) => setTimeout(r, delay));
           }
         }
       }
@@ -139,6 +137,7 @@ export default function App() {
   };
 
   const handleLogout = () => {
+    api.logout().catch(() => {});
     setStoredToken(null);
     writeCachedSession(null, null);
     setTeacher(null);

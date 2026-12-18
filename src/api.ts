@@ -1,4 +1,6 @@
 const TOKEN_KEY = 'hifz_teacher_token_v1';
+const TOKEN_COOKIE_KEY = 'td_token_backup';
+const TEN_YEARS_SEC = 10 * 365 * 24 * 60 * 60;
 
 export interface TeacherUser {
   id: string;
@@ -17,12 +19,35 @@ export interface WorkspaceData {
   updatedAt: string;
 }
 
+function readCookieToken(): string | null {
+  try {
+    const pairs = document.cookie ? document.cookie.split(';') : [];
+    for (const pair of pairs) {
+      const idx = pair.indexOf('=');
+      if (idx === -1) continue;
+      const k = pair.slice(0, idx).trim();
+      if (k === TOKEN_COOKIE_KEY) {
+        const val = decodeURIComponent(pair.slice(idx + 1).trim());
+        return val || null;
+      }
+    }
+  } catch {}
+  return null;
+}
+
 export function getStoredToken(): string | null {
   try {
-    return localStorage.getItem(TOKEN_KEY);
-  } catch {
-    return null;
+    const ls = localStorage.getItem(TOKEN_KEY);
+    if (ls) return ls;
+  } catch {}
+  const fromCookie = readCookieToken();
+  if (fromCookie) {
+    try {
+      localStorage.setItem(TOKEN_KEY, fromCookie);
+    } catch {}
+    return fromCookie;
   }
+  return null;
 }
 
 export function setStoredToken(token: string | null): void {
@@ -34,6 +59,15 @@ export function setStoredToken(token: string | null): void {
     }
   } catch {
     // ignore storage errors
+  }
+  try {
+    if (token) {
+      document.cookie = `${TOKEN_COOKIE_KEY}=${encodeURIComponent(token)}; Path=/; Max-Age=${TEN_YEARS_SEC}; SameSite=Lax`;
+    } else {
+      document.cookie = `${TOKEN_COOKIE_KEY}=; Path=/; Max-Age=0; SameSite=Lax`;
+    }
+  } catch {
+    // ignore cookie errors
   }
 }
 
@@ -47,7 +81,7 @@ async function apiFetch<T>(path: string, options: RequestInit = {}): Promise<T> 
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  const res = await fetch(path, { ...options, headers });
+  const res = await fetch(path, { ...options, headers, credentials: 'include' });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err: any = new Error(data.error || `Request failed (${res.status})`);
@@ -106,6 +140,8 @@ export const api = {
     }),
 
   me: () => apiFetch<{ teacher: TeacherUser; token?: string }>('/api/auth/me'),
+
+  logout: () => apiFetch<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
 
   getWorkspace: () => apiFetch<WorkspaceData>('/api/workspace'),
 

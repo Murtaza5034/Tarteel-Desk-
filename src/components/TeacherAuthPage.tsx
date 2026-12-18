@@ -21,6 +21,7 @@ import {
 import { api, setStoredToken, TeacherUser } from '../api';
 import TarteelDeskLogo from './TarteelDeskLogo';
 import PasswordResetOtpFlow from './PasswordResetOtpFlow';
+import PasswordStrengthWall, { evaluatePasswordSecurity } from './PasswordStrengthWall';
 
 interface TeacherAuthPageProps {
   onAuthenticated: (teacher: TeacherUser) => void;
@@ -49,6 +50,13 @@ export default function TeacherAuthPage({ onAuthenticated }: TeacherAuthPageProp
     e.preventDefault();
     setError(null);
     setSuccessMsg(null);
+    if (mode === 'register') {
+      const check = evaluatePasswordSecurity(password);
+      if (!check.isStrong) {
+        setError(check.firstError || 'Please strengthen your password.');
+        return;
+      }
+    }
     setLoading(true);
     try {
       const result =
@@ -327,10 +335,10 @@ export default function TeacherAuthPage({ onAuthenticated }: TeacherAuthPageProp
                     <input
                       type={showPassword ? 'text' : 'password'}
                       required
-                      minLength={6}
+                      minLength={mode === 'register' ? 8 : 6}
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder={mode === 'register' ? 'Minimum 6 characters' : 'Enter your password'}
+                      placeholder={mode === 'register' ? 'Min 8 chars, A-Z, 0-9 & symbol' : 'Enter your password'}
                       className="w-full pl-10 pr-11 py-2.5 rounded-xl bg-[#FAF6EE] border border-[#C69C4B]/45 text-sm font-medium text-[#3D2716] placeholder-[#9C826B] focus:outline-none focus:border-[#C69C4B] focus:bg-white transition"
                     />
                     <button
@@ -342,6 +350,7 @@ export default function TeacherAuthPage({ onAuthenticated }: TeacherAuthPageProp
                       {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
+                  {mode === 'register' && <PasswordStrengthWall password={password} />}
                 </div>
 
                 <button

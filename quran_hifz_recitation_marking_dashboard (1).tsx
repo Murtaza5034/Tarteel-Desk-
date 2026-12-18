@@ -423,7 +423,9 @@ const getTodayLocalDateStr = (): string => {
   }, [mushafEdition]);
   const [mushafHidden, setMushafHidden] = useState<boolean>(false);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
-  const [quranFullscreen, setQuranFullscreen] = useState<boolean>(false);
+  const [quranFullscreen, setQuranFullscreen] = useState<boolean>(
+    () => studioMode === 'online' || (draft.markingMode || 'Tasmee') === 'Tasmee'
+  );
   const [onlineQuranAlign, setOnlineQuranAlign] = useState<'left' | 'center' | 'right'>('center');
   const [onlineMarkingOpen, setOnlineMarkingOpen] = useState<boolean>(false);
   const [onlineAhkaamOpen, setOnlineAhkaamOpen] = useState<boolean>(false);
@@ -3079,6 +3081,10 @@ const getTodayLocalDateStr = (): string => {
                     type="button"
                     onClick={() => {
                       setMarkingMode(mode);
+                      if (mode === 'Tasmee') {
+                        setQuranFullscreen(true);
+                        document.documentElement.requestFullscreen?.().catch(() => {});
+                      }
                       showToast(`Marking Mode: ${mode}`);
                     }}
                     className={`rounded-xl py-2 text-xs font-bold transition ${
@@ -3661,78 +3667,76 @@ const getTodayLocalDateStr = (): string => {
                   {quranFullscreen ? `P.${currentPage}` : 'Click Word to Mark:'}
                 </span>
 
-                {/* Premium Juz Select Dropdown (Hover or Click — Juz Only, No Surah in Brackets) */}
-                {quranFullscreen && (
-                  <div
-                    ref={fullscreenJuzMenuRef}
-                    onMouseEnter={() => setFullscreenJuzMenuOpen(true)}
-                    onMouseLeave={() => setFullscreenJuzMenuOpen(false)}
-                    className="relative shrink-0"
+                {/* Premium Juz Select Tab (Hover or Click — Juz 1–30) */}
+                <div
+                  ref={fullscreenJuzMenuRef}
+                  onMouseEnter={() => setFullscreenJuzMenuOpen(true)}
+                  onMouseLeave={() => setFullscreenJuzMenuOpen(false)}
+                  className="relative shrink-0"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setFullscreenJuzMenuOpen((o) => !o)}
+                    title={isAr ? 'مرر أو اضغط لاختيار الجزء' : 'Hover or click to select Juz (1–30)'}
+                    className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-extrabold transition cursor-pointer whitespace-nowrap ${
+                      fullscreenJuzMenuOpen
+                        ? 'border-[#4A2E1B] bg-[#4A2E1B] text-[#E5C271] shadow-xs'
+                        : 'border-[#C69C4B]/60 bg-gradient-to-b from-[#FFFDF7] to-[#FAF6EE] text-[#3D2716] hover:border-[#C69C4B] hover:shadow-2xs'
+                    }`}
                   >
-                    <button
-                      type="button"
-                      onClick={() => setFullscreenJuzMenuOpen((o) => !o)}
-                      title={isAr ? 'مرر أو اضغط لاختيار الجزء' : 'Hover or click to select Juz (1–30)'}
-                      className={`flex items-center gap-1 rounded-lg border px-2 py-1 text-[10px] font-extrabold transition cursor-pointer whitespace-nowrap ${
-                        fullscreenJuzMenuOpen
-                          ? 'border-[#4A2E1B] bg-[#4A2E1B] text-[#E5C271] shadow-xs'
-                          : 'border-[#C69C4B]/60 bg-gradient-to-b from-[#FFFDF7] to-[#FAF6EE] text-[#3D2716] hover:border-[#C69C4B] hover:shadow-2xs'
+                    <Layers
+                      className={`h-3 w-3 ${
+                        fullscreenJuzMenuOpen ? 'text-[#E5C271]' : 'text-[#C69C4B]'
                       }`}
-                    >
-                      <Layers
-                        className={`h-3 w-3 ${
-                          fullscreenJuzMenuOpen ? 'text-[#E5C271]' : 'text-[#C69C4B]'
-                        }`}
-                      />
-                      <span>{isAr ? `الجزء ${selectedJuz}` : `Juz ${selectedJuz}`}</span>
-                      <ChevronDown
-                        className={`h-3 w-3 transition-transform duration-150 ${
-                          fullscreenJuzMenuOpen ? 'rotate-180 text-[#E5C271]' : 'text-[#8C6422]'
-                        }`}
-                      />
-                    </button>
+                    />
+                    <span>{isAr ? `الجزء ${selectedJuz}` : `Juz ${selectedJuz}`}</span>
+                    <ChevronDown
+                      className={`h-3 w-3 transition-transform duration-150 ${
+                        fullscreenJuzMenuOpen ? 'rotate-180 text-[#E5C271]' : 'text-[#8C6422]'
+                      }`}
+                    />
+                  </button>
 
-                    {fullscreenJuzMenuOpen && (
-                      <div className="absolute left-0 top-full z-50 pt-1.5">
-                        <div className="w-[290px] sm:w-[324px] rounded-2xl border-2 border-[#C69C4B] bg-[#FFFDF8] p-2.5 shadow-2xl">
-                          <div className="mb-2 flex items-center justify-between border-b border-[#C69C4B]/25 pb-1.5">
-                            <div className="flex items-center gap-1.5">
-                              <Layers className="h-3.5 w-3.5 text-[#C69C4B]" />
-                              <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#3D2716]">
-                                {isAr ? 'اختر الجزء' : 'Select Juz'}
-                              </span>
-                            </div>
-                            <span className="rounded-full border border-[#C69C4B]/40 bg-[#FAF6EE] px-2 py-0.5 text-[10px] font-extrabold text-[#8C6422]">
-                              {isAr ? `الجزء ${selectedJuz}` : `Juz ${selectedJuz}`}
+                  {fullscreenJuzMenuOpen && (
+                    <div className="absolute left-0 top-full z-50 pt-1.5">
+                      <div className="w-[290px] sm:w-[324px] rounded-2xl border-2 border-[#C69C4B] bg-[#FFFDF8] p-2.5 shadow-2xl">
+                        <div className="mb-2 flex items-center justify-between border-b border-[#C69C4B]/25 pb-1.5">
+                          <div className="flex items-center gap-1.5">
+                            <Layers className="h-3.5 w-3.5 text-[#C69C4B]" />
+                            <span className="text-[11px] font-extrabold uppercase tracking-wider text-[#3D2716]">
+                              {isAr ? 'اختر الجزء' : 'Select Juz'}
                             </span>
                           </div>
-                          <div className="grid grid-cols-5 gap-1">
-                            {JUZ_DATA.map((j) => {
-                              const isActive = j.juz === selectedJuz;
-                              return (
-                                <button
-                                  key={j.juz}
-                                  type="button"
-                                  onClick={() => {
-                                    handleSelectJuz(j.juz);
-                                    setFullscreenJuzMenuOpen(false);
-                                  }}
-                                  className={`rounded-lg px-1.5 py-1.5 text-[11px] font-extrabold transition cursor-pointer whitespace-nowrap ${
-                                    isActive
-                                      ? 'bg-[#4A2E1B] text-[#E5C271] shadow-xs ring-1 ring-[#C69C4B]'
-                                      : 'border border-[#C69C4B]/30 bg-[#FAF6EE] text-[#3D2716] hover:border-[#C69C4B] hover:bg-[#F3E9D2]'
-                                  }`}
-                                >
-                                  {isAr ? `الجزء ${j.juz}` : `Juz ${j.juz}`}
-                                </button>
-                              );
-                            })}
-                          </div>
+                          <span className="rounded-full border border-[#C69C4B]/40 bg-[#FAF6EE] px-2 py-0.5 text-[10px] font-extrabold text-[#8C6422]">
+                            {isAr ? `الجزء ${selectedJuz}` : `Juz ${selectedJuz}`}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-5 gap-1">
+                          {JUZ_DATA.map((j) => {
+                            const isActive = j.juz === selectedJuz;
+                            return (
+                              <button
+                                key={j.juz}
+                                type="button"
+                                onClick={() => {
+                                  handleSelectJuz(j.juz);
+                                  setFullscreenJuzMenuOpen(false);
+                                }}
+                                className={`rounded-lg px-1.5 py-1.5 text-[11px] font-extrabold transition cursor-pointer whitespace-nowrap ${
+                                  isActive
+                                    ? 'bg-[#4A2E1B] text-[#E5C271] shadow-xs ring-1 ring-[#C69C4B]'
+                                    : 'border border-[#C69C4B]/30 bg-[#FAF6EE] text-[#3D2716] hover:border-[#C69C4B] hover:bg-[#F3E9D2]'
+                                }`}
+                              >
+                                {isAr ? `الجزء ${j.juz}` : `Juz ${j.juz}`}
+                              </button>
+                            );
+                          })}
                         </div>
                       </div>
-                    )}
-                  </div>
-                )}
+                    </div>
+                  )}
+                </div>
 
                 {/* Murajah Refresh Question Icon in Full Screen */}
                 {quranFullscreen && markingMode === 'Murajah' && (
@@ -3821,32 +3825,32 @@ const getTodayLocalDateStr = (): string => {
                   </button>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setActiveRowFocus('tanbeeh')}
-                  className={`rounded-lg font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
-                    quranFullscreen ? 'px-2 py-1 text-[10px]' : 'px-3 py-1.5 text-xs'
-                  } ${
-                    activeRowFocus === 'tanbeeh'
-                      ? 'bg-[#4A2E1B] text-white shadow-xs'
-                      : 'bg-[#FAF6EE] text-[#5A3A22] hover:bg-[#F3E9D2]'
-                  }`}
-                >
-                  Tanbeeh ({currentEval.tanbeeh}{currentEval.tanbeehVerified ? ' ✓' : ''})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setActiveRowFocus('talqeen')}
-                  className={`rounded-lg font-bold transition cursor-pointer whitespace-nowrap shrink-0 ${
-                    quranFullscreen ? 'px-2 py-1 text-[10px]' : 'px-3 py-1.5 text-xs'
-                  } ${
-                    activeRowFocus === 'talqeen'
-                      ? 'bg-[#4A2E1B] text-white shadow-xs'
-                      : 'bg-[#FAF6EE] text-[#5A3A22] hover:bg-[#F3E9D2]'
-                  }`}
-                >
-                  Talqeen ({currentEval.talqeen}{currentEval.talqeenVerified ? ' ✓' : ''})
-                </button>
+                {!quranFullscreen && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setActiveRowFocus('tanbeeh')}
+                      className={`rounded-lg font-bold transition cursor-pointer whitespace-nowrap shrink-0 px-3 py-1.5 text-xs ${
+                        activeRowFocus === 'tanbeeh'
+                          ? 'bg-[#4A2E1B] text-white shadow-xs'
+                          : 'bg-[#FAF6EE] text-[#5A3A22] hover:bg-[#F3E9D2]'
+                      }`}
+                    >
+                      Tanbeeh ({currentEval.tanbeeh}{currentEval.tanbeehVerified ? ' ✓' : ''})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveRowFocus('talqeen')}
+                      className={`rounded-lg font-bold transition cursor-pointer whitespace-nowrap shrink-0 px-3 py-1.5 text-xs ${
+                        activeRowFocus === 'talqeen'
+                          ? 'bg-[#4A2E1B] text-white shadow-xs'
+                          : 'bg-[#FAF6EE] text-[#5A3A22] hover:bg-[#F3E9D2]'
+                      }`}
+                    >
+                      Talqeen ({currentEval.talqeen}{currentEval.talqeenVerified ? ' ✓' : ''})
+                    </button>
+                  </>
+                )}
 
                 {/* Online Mode Shift Left / Center / Right Controls inside Quran Full Screen */}
                 {quranFullscreen && studioMode === 'online' && (
@@ -4991,70 +4995,54 @@ const getTodayLocalDateStr = (): string => {
               </div>
             )}
 
-            {/* Online Mode Bottom Tanbeeh & Talqeen Dots Preview */}
-            {quranFullscreen && studioMode === 'online' && (
+            {/* Premium Bottom Tanbeeh & Talqeen Selector Bar (Green Light Dot on Selected) */}
+            {quranFullscreen && (
               <div
                 style={{
-                  width: `${Math.max(430, Math.round(mushafNaturalSize.w * mushafFullScale))}px`,
+                  width: `${Math.max(360, Math.round(mushafNaturalSize.w * mushafFullScale))}px`,
                   maxWidth: '100%',
                 }}
-                className="mt-1 shrink-0 mx-auto flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#C69C4B]/50 bg-white px-3 py-1 shadow-sm"
+                className="mt-1.5 shrink-0 mx-auto flex items-center justify-center gap-2.5 rounded-2xl border border-[#C69C4B]/65 bg-gradient-to-r from-[#2D1B0E] via-[#3D2716] to-[#2D1B0E] px-3 py-1.5 shadow-[0_8px_24px_-6px_rgba(45,27,14,0.45)]"
               >
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-extrabold text-[#3D2716]">
-                    {isAr ? 'التنبيه:' : 'Tanbeeh:'}
-                  </span>
-                  {currentEval.tanbeehVerified ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-700">
-                      <Check className="h-3 w-3 stroke-[3]" />
-                      {isAr ? 'صحيح' : 'Verified'}
-                    </span>
-                  ) : currentEval.tanbeeh === 0 ? (
-                    <span className="text-[11px] italic text-stone-400">0</span>
-                  ) : (
-                    <div className="flex items-center gap-1">
-                      {Array.from({ length: Math.min(currentEval.tanbeeh, 10) }).map((_, i) => (
-                        <span
-                          key={i}
-                          className={`h-2.5 w-2.5 rounded-full ${
-                            currentEval.tanbeeh > 3 ? 'bg-red-600' : 'bg-blue-600'
-                          }`}
-                        />
-                      ))}
-                      <span className="ml-1 text-xs font-extrabold text-[#3D2716]">
-                        ({currentEval.tanbeeh})
-                      </span>
-                    </div>
-                  )}
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveRowFocus('tanbeeh')}
+                  className={`group flex flex-1 items-center justify-center gap-2.5 rounded-xl border px-4 py-1.5 text-xs font-extrabold tracking-wide transition-all duration-200 cursor-pointer ${
+                    activeRowFocus === 'tanbeeh'
+                      ? 'border-[#E5C271]/80 bg-gradient-to-b from-[#5A3A22] to-[#3A2313] text-[#FFFDF8] shadow-[0_2px_12px_rgba(229,194,113,0.22)]'
+                      : 'border-[#C69C4B]/20 bg-[#23140A]/50 text-[#C9B395] hover:border-[#C69C4B]/50 hover:text-[#FFFDF8]'
+                  }`}
+                >
+                  <span
+                    className={`rounded-full transition-all duration-200 ${
+                      activeRowFocus === 'tanbeeh'
+                        ? 'h-2.5 w-2.5 bg-emerald-400 shadow-[0_0_10px_2px_rgba(52,211,153,0.9)] ring-2 ring-emerald-300/40'
+                        : 'h-2 w-2 bg-[#C69C4B]/25 group-hover:bg-[#C69C4B]/50'
+                    }`}
+                  />
+                  <span>{isAr ? 'التنبيه' : 'Tanbeeh'}</span>
+                </button>
 
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-extrabold text-[#3D2716]">
-                    {isAr ? 'التلقين:' : 'Talqeen:'}
-                  </span>
-                  {currentEval.talqeenVerified ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-700">
-                      <Check className="h-3 w-3 stroke-[3]" />
-                      {isAr ? 'صحيح' : 'Verified'}
-                    </span>
-                  ) : currentEval.talqeen === 0 ? (
-                    <span className="text-[11px] italic text-stone-400">0</span>
-                  ) : (
-                    <div className="flex items-center gap-1">
-                      {Array.from({ length: Math.min(currentEval.talqeen, 10) }).map((_, i) => (
-                        <span
-                          key={i}
-                          className={`h-2.5 w-2.5 rounded-full ${
-                            currentEval.talqeen > 3 ? 'bg-red-600' : 'bg-blue-600'
-                          }`}
-                        />
-                      ))}
-                      <span className="ml-1 text-xs font-extrabold text-[#3D2716]">
-                        ({currentEval.talqeen})
-                      </span>
-                    </div>
-                  )}
-                </div>
+                <div className="h-5 w-[1px] bg-gradient-to-b from-transparent via-[#C69C4B]/50 to-transparent" />
+
+                <button
+                  type="button"
+                  onClick={() => setActiveRowFocus('talqeen')}
+                  className={`group flex flex-1 items-center justify-center gap-2.5 rounded-xl border px-4 py-1.5 text-xs font-extrabold tracking-wide transition-all duration-200 cursor-pointer ${
+                    activeRowFocus === 'talqeen'
+                      ? 'border-[#E5C271]/80 bg-gradient-to-b from-[#5A3A22] to-[#3A2313] text-[#FFFDF8] shadow-[0_2px_12px_rgba(229,194,113,0.22)]'
+                      : 'border-[#C69C4B]/20 bg-[#23140A]/50 text-[#C9B395] hover:border-[#C69C4B]/50 hover:text-[#FFFDF8]'
+                  }`}
+                >
+                  <span
+                    className={`rounded-full transition-all duration-200 ${
+                      activeRowFocus === 'talqeen'
+                        ? 'h-2.5 w-2.5 bg-emerald-400 shadow-[0_0_10px_2px_rgba(52,211,153,0.9)] ring-2 ring-emerald-300/40'
+                        : 'h-2 w-2 bg-[#C69C4B]/25 group-hover:bg-[#C69C4B]/50'
+                    }`}
+                  />
+                  <span>{isAr ? 'التلقين' : 'Talqeen'}</span>
+                </button>
               </div>
             )}
               </div>
@@ -6787,7 +6775,13 @@ const getTodayLocalDateStr = (): string => {
               <button
                 key={mode}
                 type="button"
-                onClick={() => setMarkingMode(mode)}
+                onClick={() => {
+                  setMarkingMode(mode);
+                  if (mode === 'Tasmee') {
+                    setQuranFullscreen(true);
+                    document.documentElement.requestFullscreen?.().catch(() => {});
+                  }
+                }}
                 className={`rounded-lg py-1 text-[10px] font-extrabold transition ${
                   markingMode === mode
                     ? 'bg-[#4A2E1B] text-white'

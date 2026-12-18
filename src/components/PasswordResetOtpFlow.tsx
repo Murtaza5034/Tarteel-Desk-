@@ -11,6 +11,7 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { api } from '../api';
+import PasswordStrengthWall, { evaluatePasswordSecurity } from './PasswordStrengthWall';
 
 interface PasswordResetOtpFlowProps {
   initialPhone?: string;
@@ -77,8 +78,9 @@ export default function PasswordResetOtpFlow({
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (newPassword.length < 6) {
-      setError('New password must be at least 6 characters long.');
+    const check = evaluatePasswordSecurity(newPassword);
+    if (!check.isStrong) {
+      setError(check.firstError || 'New password does not meet security requirements.');
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -132,6 +134,7 @@ export default function PasswordResetOtpFlow({
                 className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white border border-[#C69C4B]/45 text-sm font-medium text-[#3D2716] placeholder-[#9C826B] focus:outline-none focus:border-[#C69C4B] transition"
               />
             </div>
+            <PasswordStrengthWall password={newPassword} language={language} />
           </div>
 
           <button
@@ -187,6 +190,7 @@ export default function PasswordResetOtpFlow({
                 className="w-full pl-10 pr-4 py-2.5 rounded-xl bg-white border border-[#C69C4B]/45 text-sm font-mono font-bold tracking-widest text-[#3D2716] placeholder-[#9C826B] focus:outline-none focus:border-[#C69C4B] transition"
               />
             </div>
+            <PasswordStrengthWall password={newPassword} language={language} />
           </div>
 
           <div className="flex items-center justify-between text-xs">
@@ -241,10 +245,10 @@ export default function PasswordResetOtpFlow({
               <input
                 type={showNewPassword ? 'text' : 'password'}
                 required
-                minLength={6}
+                minLength={8}
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                placeholder="Minimum 6 characters"
+                placeholder="Min 8 chars, A-Z, 0-9 & symbol"
                 className="w-full pl-10 pr-11 py-2.5 rounded-xl bg-white border border-[#C69C4B]/45 text-sm font-medium text-[#3D2716] placeholder-[#9C826B] focus:outline-none focus:border-[#C69C4B] transition"
               />
               <button
@@ -255,6 +259,7 @@ export default function PasswordResetOtpFlow({
                 {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
             </div>
+            <PasswordStrengthWall password={newPassword} language={language} />
           </div>
 
           <div>
@@ -280,6 +285,7 @@ export default function PasswordResetOtpFlow({
                 {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
             </div>
+            <PasswordStrengthWall password={newPassword} language={language} />
           </div>
 
           <button

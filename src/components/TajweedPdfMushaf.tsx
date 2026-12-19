@@ -436,15 +436,35 @@ export default function TajweedPdfMushaf({
                     `${item.ayah.surah.number}:${item.ayah.numberInSurah}`;
 
                   const weight = estimateArabicWordWeight(item.text);
-                  const aerabClusters = mark?.aerabIndices?.length
+                  const hasAerabMarks = Boolean(mark?.aerabIndices?.length);
+                  const aerabClusters = hasAerabMarks
                     ? splitArabicAerabClusters(item.text)
                     : [];
 
                   let boxStyle =
                     'hover:bg-[#C69C4B]/18 hover:ring-1 hover:ring-[#C69C4B]/65 rounded-md transition-all duration-150 cursor-pointer';
                   if (mark) {
-                    boxStyle =
-                      'bg-stone-500/35 ring-1 ring-stone-600/80 rounded-md cursor-pointer shadow-2xs';
+                    if (hasAerabMarks) {
+                      boxStyle =
+                        'bg-stone-500/35 ring-1 ring-stone-600/80 rounded-md cursor-pointer shadow-2xs';
+                    } else if (mark.type === 'tanbeeh') {
+                      const pageTanbeehCount = Object.entries(markedWords).filter(
+                        ([k, m]) => k.startsWith(`${currentPage}-`) && m.type === 'tanbeeh'
+                      ).length;
+                      if (pageTanbeehCount <= 2) {
+                        boxStyle =
+                          'bg-emerald-300/40 ring-1 ring-emerald-600/85 border-b-2 border-emerald-600/90 rounded-md cursor-pointer shadow-2xs';
+                      } else if (pageTanbeehCount === 3) {
+                        boxStyle =
+                          'bg-yellow-300/45 ring-1 ring-yellow-500/90 border-b-2 border-yellow-600/90 rounded-md cursor-pointer shadow-2xs';
+                      } else {
+                        boxStyle =
+                          'bg-red-300/45 ring-1 ring-red-600/85 border-b-2 border-red-600/90 rounded-md cursor-pointer shadow-2xs';
+                      }
+                    } else {
+                      boxStyle =
+                        'bg-red-300/45 ring-1 ring-red-600/85 border-b-2 border-red-600/90 rounded-md cursor-pointer shadow-2xs';
+                    }
                   } else if (isQuestionAyah) {
                     boxStyle =
                       'bg-amber-200/30 ring-1 ring-amber-500/75 rounded-md cursor-pointer';

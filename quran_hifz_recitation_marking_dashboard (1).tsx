@@ -4665,15 +4665,30 @@ const getTodayLocalDateStr = (): string => {
                               highlightedQuestionVerseKey ===
                               `${item.ayah.surah.number}:${item.ayah.numberInSurah}`;
 
+                            const hasAerabMarks = Boolean(mark?.aerabIndices?.length);
                             let markStyle = isQuestionAyah
                               ? 'bg-amber-100/95 text-[#3D2716] ring-1 ring-[#D4AF37]/80 rounded-md px-0.5 shadow-2xs transition-colors cursor-pointer'
                               : 'hover:bg-[#C69C4B]/20 rounded-md px-0.5 transition-colors cursor-pointer';
                             if (mark) {
-                              markStyle =
-                                'bg-stone-300/85 text-stone-900 ring-1 ring-stone-400 rounded-md px-0.5 lg:px-1 cursor-pointer font-bold';
+                              if (hasAerabMarks) {
+                                markStyle =
+                                  'bg-stone-300/85 text-stone-900 ring-1 ring-stone-400 rounded-md px-0.5 lg:px-1 cursor-pointer font-bold';
+                              } else if (mark.type === 'tanbeeh') {
+                                if (countForRow <= 2) {
+                                  markStyle =
+                                    'bg-emerald-200/90 text-emerald-950 ring-1 ring-emerald-500 rounded-md px-0.5 lg:px-1 cursor-pointer font-bold';
+                                } else if (countForRow === 3) {
+                                  markStyle =
+                                    'bg-yellow-200/90 text-yellow-950 ring-1 ring-yellow-500 rounded-md px-0.5 lg:px-1 cursor-pointer font-bold';
+                                } else {
+                                  markStyle =
+                                    'bg-red-200/90 text-red-950 ring-1 ring-red-500 rounded-md px-0.5 lg:px-1 cursor-pointer font-bold';
+                                }
+                              } else {
+                                markStyle =
+                                  'bg-red-200/90 text-red-950 ring-1 ring-red-500 rounded-md px-0.5 lg:px-1 cursor-pointer font-bold';
+                              }
                             }
-
-                            const hasAerabMarks = Boolean(mark?.aerabIndices?.length);
 
                             return (
                               <span
@@ -4782,15 +4797,30 @@ const getTodayLocalDateStr = (): string => {
                                   const mark = markedWords[wordKey];
                                   const countForRow = mark ? currentEval[mark.type] : 0;
 
-                                  // Highlight marked word in grey with red-circled selected aerab
+                                  // Grey only when aerab is selected; otherwise Tanbeeh: green (1-2) / yellow (3), above 3 or Talqeen: red
+                                  const hasAerabMarks = Boolean(mark?.aerabIndices?.length);
                                   let markStyle =
                                     'hover:bg-[#C69C4B]/20 rounded-md px-1 transition-colors cursor-pointer';
                                   if (mark) {
-                                    markStyle =
-                                      'bg-stone-300/85 text-stone-900 ring-1 ring-stone-400 rounded-md px-1.5 cursor-pointer font-bold';
+                                    if (hasAerabMarks) {
+                                      markStyle =
+                                        'bg-stone-300/85 text-stone-900 ring-1 ring-stone-400 rounded-md px-1.5 cursor-pointer font-bold';
+                                    } else if (mark.type === 'tanbeeh') {
+                                      if (countForRow <= 2) {
+                                        markStyle =
+                                          'bg-emerald-200/90 text-emerald-950 ring-1 ring-emerald-500 rounded-md px-1.5 cursor-pointer font-bold';
+                                      } else if (countForRow === 3) {
+                                        markStyle =
+                                          'bg-yellow-200/90 text-yellow-950 ring-1 ring-yellow-500 rounded-md px-1.5 cursor-pointer font-bold';
+                                      } else {
+                                        markStyle =
+                                          'bg-red-200/90 text-red-950 ring-1 ring-red-500 rounded-md px-1.5 cursor-pointer font-bold';
+                                      }
+                                    } else {
+                                      markStyle =
+                                        'bg-red-200/90 text-red-950 ring-1 ring-red-500 rounded-md px-1.5 cursor-pointer font-bold';
+                                    }
                                   }
-
-                                  const hasAerabMarks = Boolean(mark?.aerabIndices?.length);
 
                                   return (
                                     <React.Fragment key={wordKey}>

@@ -53,7 +53,9 @@ import {
   Link,
   FlipHorizontal2,
   Move,
-  PictureInPicture2
+  PictureInPicture2,
+  Volume2,
+  VolumeX
 } from 'lucide-react';
 import { api, TeacherUser, WorkspaceData } from './src/api';
 import TarteelDeskLogo from './src/components/TarteelDeskLogo';
@@ -845,6 +847,19 @@ const getTodayLocalDateStr = (): string => {
       const vid = pipFloating ? pipFloatVideoRef.current : pipVideoRef.current;
       if (vid) {
         vid.muted = next;
+      }
+      if (next) {
+        showToast(
+          language === 'ar'
+            ? 'تم كتم صوت المكالمة الوارد فقط — اكتم الميكروفون من تطبيق المكالمة لمنع سماع صوتك'
+            : 'Incoming call audio muted — mute your own mic inside the call app so others cannot hear you.'
+        );
+      } else {
+        showToast(
+          language === 'ar'
+            ? 'تم تشغيل صوت المكالمة الوارد'
+            : 'Incoming call audio unmuted.'
+        );
       }
       return next;
     });
@@ -4139,6 +4154,25 @@ const getTodayLocalDateStr = (): string => {
                           <div className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-[#C69C4B]/50 bg-[#1C120B]/85 px-2.5 py-1.5 shadow-xl backdrop-blur-md">
                             <button
                               type="button"
+                              onClick={() =>
+                                showToast(
+                                  isAr
+                                    ? 'لكتم الميكروفون الخاص بك استخدم زر الكتم داخل المكالمة (Meet: Ctrl+D • Zoom: Alt+A • Teams: Ctrl+Shift+M • Jitsi: M)'
+                                    : 'To mute your mic so others cannot hear you, use the call app button (Meet: Ctrl+D • Zoom: Alt+A • Teams: Ctrl+Shift+M • Jitsi: M)'
+                                )
+                              }
+                              title={
+                                isAr
+                                  ? 'إرشاد كتم الميكروفون الخاص بك'
+                                  : 'Mic Mute Tip (browser blocks muting cross-origin calls)'
+                              }
+                              className="flex h-8 items-center gap-1 rounded-full bg-white/15 px-3 text-[11px] font-bold text-white transition hover:bg-white/25 cursor-pointer"
+                            >
+                              <MicOff className="h-3.5 w-3.5 text-[#E5C271]" />
+                              <span>{isAr ? 'كتم المايك' : 'Mic Tip'}</span>
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => {
                                 const cur = pipEmbedUrl;
                                 setPipEmbedUrl('');
@@ -4192,14 +4226,22 @@ const getTodayLocalDateStr = (): string => {
                             <button
                               type="button"
                               onClick={handleTogglePipMic}
-                              title={pipMicMuted ? (isAr ? 'إلغاء كتم الصوت' : 'Unmute Call Audio') : (isAr ? 'كتم الصوت' : 'Mute Call Audio')}
+                              title={
+                                pipMicMuted
+                                  ? isAr
+                                    ? 'إلغاء كتم صوت المكالمة الوارد (ملاحظة: اكتم المايك من تطبيق المكالمة)'
+                                    : 'Unmute Incoming Call Audio (to mute your mic, use the call app)'
+                                  : isAr
+                                  ? 'كتم صوت المكالمة الوارد فقط (ملاحظة: اكتم المايك من تطبيق المكالمة)'
+                                  : 'Mute Incoming Call Audio only (to mute your mic, use the call app)'
+                              }
                               className={`flex h-8 w-8 items-center justify-center rounded-full transition cursor-pointer ${
                                 pipMicMuted
                                   ? 'bg-rose-600 text-white hover:bg-rose-700'
                                   : 'bg-white/15 text-white hover:bg-white/25'
                               }`}
                             >
-                              {pipMicMuted ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
+                              {pipMicMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
                             </button>
 
                             <button
